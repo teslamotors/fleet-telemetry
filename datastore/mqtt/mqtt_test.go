@@ -72,6 +72,8 @@ func (m *MockMQTTClient) AddRoute(topic string, callback pahomqtt.MessageHandler
 	m.AddRouteFunc(topic, callback)
 }
 
+func (m *MockMQTTClient) DeleteRoute(_ string) {}
+
 func (m *MockMQTTClient) OptionsReader() pahomqtt.ClientOptionsReader {
 	return m.OptionsReaderFunc()
 }
