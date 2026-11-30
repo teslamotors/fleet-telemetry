@@ -3,18 +3,18 @@ FROM golang:1.27-bookworm AS build
 
 # build libsodium (dep of libzmq)
 WORKDIR /build
-RUN wget https://github.com/jedisct1/libsodium/releases/download/1.0.19-RELEASE/libsodium-1.0.19.tar.gz
-RUN tar -xzvf libsodium-1.0.19.tar.gz
-WORKDIR /build/libsodium-stable
+RUN wget https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz
+RUN tar -xzvf libsodium-1.0.22.tar.gz
+WORKDIR /build/libsodium-1.0.22
 RUN ./configure --disable-shared --enable-static
 RUN make -j`nproc`
 RUN make install
 
 # build libzmq (dep of zmq datastore)
 WORKDIR /build
-RUN wget https://github.com/zeromq/libzmq/releases/download/v4.3.4/zeromq-4.3.4.tar.gz
-RUN tar -xvf zeromq-4.3.4.tar.gz
-WORKDIR /build/zeromq-4.3.4
+RUN wget https://github.com/zeromq/libzmq/releases/download/v4.3.5/zeromq-4.3.5.tar.gz
+RUN tar -xvf zeromq-4.3.5.tar.gz
+WORKDIR /build/zeromq-4.3.5
 RUN ./configure --enable-static --disable-shared --disable-Werror
 RUN make -j`nproc`
 RUN make install
