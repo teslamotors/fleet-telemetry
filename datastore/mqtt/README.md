@@ -16,7 +16,7 @@ The MQTT datastore allows the Fleet Telemetry system to publish vehicle data, al
 
 4. **Configurable QoS and retention**: The MQTT QoS level and message retention can be configured to balance between performance and reliability.
 
-5. **Reliable acknowledgment support**: The producer supports reliable acknowledgment for specified transaction types. However, it's important to note that the entire packet from the vehicle will be not be acknowledged if any of the related MQTT publish operations fail. This ensures data integrity by preventing partial updates and allows for retrying the complete set of data in case of any publishing issues.
+5. **Reliable acknowledgment support**: The producer supports reliable acknowledgment for specified transaction types. However, it's important to note that the entire packet from the vehicle will be not be acknowledged if any of the related MQTT publish operations fail. This ensures data integrity by preventing partial updates and allows for retrying the complete set of data in case of any publishing issues. A packet is also not acknowledged while the broker connection is down. With `qos` 0 the broker never confirms a publish, so an ack only means the message was written to an open connection; use `qos` 1 or 2 when acks must mean the broker accepted the message.
 
 ## Configuration
 
@@ -65,6 +65,8 @@ The MQTT producer will use default values for any omitted fields as specified ab
 - Alerts (history): `<topic_base>/<VIN>/alerts/<alert_name>/history`
 - Errors: `<topic_base>/<VIN>/errors/<error_name>`
 - Connectivity: `<topic_base>/<VIN>/connectivity`
+
+Alert and error names must be printable and must not contain the MQTT wildcards `+` or `#`; records with any other name are rejected and not published.
 
 ## Payload Formats
 

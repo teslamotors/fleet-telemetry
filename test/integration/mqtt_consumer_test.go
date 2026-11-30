@@ -15,9 +15,9 @@ type TestMQTTConsumer struct {
 	msgChan chan []byte
 }
 
-func NewTestMQTTConsumer(broker, topic string, logger *logrus.Logger) (*TestMQTTConsumer, error) {
+func NewTestMQTTConsumer(broker, clientID, topic string, logger *logrus.Logger) (*TestMQTTConsumer, error) {
 	opts := pahomqtt.NewClientOptions().AddBroker(fmt.Sprintf("tcp://%s", broker))
-	opts.SetClientID("test-mqtt-consumer")
+	opts.SetClientID(clientID)
 
 	client := pahomqtt.NewClient(opts)
 	if token := client.Connect(); token.Wait() && token.Error() != nil {

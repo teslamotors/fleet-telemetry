@@ -41,6 +41,22 @@ func GenerateVehicleMessage(id, vehicleName, location string, timestamp *timesta
 	return tesla.FlatbuffersStreamToBytes([]byte(senderID), []byte("V"), []byte(txid), generatePayload(vehicleName, location, timestamp), 1, []byte(messageID), []byte(deviceType), []byte(id), uint64(time.Now().UnixMilli()))
 }
 
+// GenerateVehicleErrorsMessage builds an errors record with one error whose
+// name and body are errorName.
+func GenerateVehicleErrorsMessage(id, errorName string) []byte {
+	senderID := fmt.Sprintf("%s.%s", deviceType, id)
+	payload, err := proto.Marshal(&protos.VehicleErrors{
+		Errors: []*protos.VehicleError{{
+			Name:      errorName,
+			Body:      errorName,
+			CreatedAt: timestamppb.Now(),
+		}},
+		CreatedAt: timestamppb.Now(),
+	})
+	Expect(err).NotTo(HaveOccurred())
+	return tesla.FlatbuffersStreamToBytes([]byte(senderID), []byte("errors"), []byte(txid), payload, 1, []byte(messageID), []byte(deviceType), []byte(id), uint64(time.Now().UnixMilli()))
+}
+
 func generatePayload(vehicleName, location string, timestamp *timestamppb.Timestamp) []byte {
 	var data []*protos.Datum
 	data = append(data, &protos.Datum{

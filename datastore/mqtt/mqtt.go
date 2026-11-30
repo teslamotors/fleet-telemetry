@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pahomqtt "github.com/eclipse/paho.mqtt.golang"
@@ -29,6 +30,7 @@ type Producer struct {
 	ctx                context.Context
 	ackChan            chan (*telemetry.Record)
 	reliableAckTxTypes map[string]interface{}
+	reconnectAttempts  atomic.Uint64
 }
 
 // Config holds the configuration for the MQTT producer.
@@ -109,10 +111,7 @@ func NewProducer(ctx context.Context, config *Config, metrics metrics.MetricColl
 		SetOrderMatters(false).
 		SetKeepAlive(time.Duration(config.KeepAlive) * time.Second)
 
-	client := PahoNewClient(opts)
-
-	return &Producer{
-		client:             client,
+	producer := &Producer{
 		config:             config,
 		logger:             logger,
 		airbrakeHandler:    airbrakeHandler,
@@ -120,7 +119,15 @@ func NewProducer(ctx context.Context, config *Config, metrics metrics.MetricColl
 		ctx:                ctx,
 		ackChan:            ackChan,
 		reliableAckTxTypes: reliableAckTxTypes,
-	}, nil
+	}
+	// paho calls this synchronously before every reconnect attempt, so a
+	// reconnect cannot complete without the count changing.
+	opts.SetReconnectingHandler(func(_ pahomqtt.Client, _ *pahomqtt.ClientOptions) {
+		producer.reconnectAttempts.Add(1)
+	})
+	producer.client = PahoNewClient(opts)
+
+	return producer, nil
 }
 
 // Connect performs health check and returns error if connection is not established
@@ -142,6 +149,12 @@ func (p *Producer) Produce(rec *telemetry.Record) {
 	}
 
 	payload := rec.GetProtoMessage()
+
+	// While paho reconnects, a QoS 0 publish is dropped but its token still
+	// succeeds, so an ack needs the connection open from before the first
+	// publish until after the last one.
+	reconnectAttempts := p.reconnectAttempts.Load()
+	connectedBeforePublish := p.client.IsConnectionOpen()
 
 	var tokens []pahomqtt.Token
 	var err error
@@ -181,10 +194,19 @@ func (p *Producer) Produce(rec *telemetry.Record) {
 		}
 	}
 
-	// Only process reliable ACK if no token errors were reported
-	if !publishError {
-		p.ProcessReliableAck(rec)
+	if publishError {
+		return
 	}
+	if _, ok := p.reliableAckTxTypes[rec.TxType]; !ok {
+		return
+	}
+	if !connectedBeforePublish || !p.client.IsConnectionOpen() || p.reconnectAttempts.Load() != reconnectAttempts {
+		metricsRegistry.errorCount.Inc(map[string]string{"record_type": rec.TxType})
+		p.ReportError("mqtt_connection_not_open", nil, p.createLogInfo(rec))
+		return
+	}
+
+	p.ProcessReliableAck(rec)
 }
 
 // waitTokenTimeout waits for a token to complete or timeout.

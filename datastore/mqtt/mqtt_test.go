@@ -101,13 +101,19 @@ func (m *MockToken) Error() error {
 	return m.ErrorFunc()
 }
 
-var publishedTopics = make(map[string][]byte)
+var (
+	publishedTopics = make(map[string][]byte)
+	connectionOpen  = true
+	clientOptions   *pahomqtt.ClientOptions
+	onPublish       func()
+)
 
 func resetPublishedTopics() {
 	publishedTopics = make(map[string][]byte)
 }
 
-func mockPahoNewClient(_ *pahomqtt.ClientOptions) pahomqtt.Client {
+func mockPahoNewClient(opts *pahomqtt.ClientOptions) pahomqtt.Client {
+	clientOptions = opts
 	return &MockMQTTClient{
 
 		ConnectFunc: func() pahomqtt.Token {
@@ -119,8 +125,14 @@ func mockPahoNewClient(_ *pahomqtt.ClientOptions) pahomqtt.Client {
 		IsConnectedFunc: func() bool {
 			return true
 		},
+		IsConnectionOpenFunc: func() bool {
+			return connectionOpen
+		},
 		PublishFunc: func(topic string, _ byte, _ bool, payload interface{}) pahomqtt.Token {
 			publishedTopics[topic] = payload.([]byte)
+			if onPublish != nil {
+				onPublish()
+			}
 			return &MockToken{
 				WaitTimeoutFunc: func(_ time.Duration) bool { return true },
 				WaitFunc:        func() bool { return true },
@@ -143,6 +155,8 @@ var _ = Describe("MQTTProducer", func() {
 
 	BeforeEach(func() {
 		resetPublishedTopics()
+		connectionOpen = true
+		onPublish = nil
 		originalNewClient = mqtt.PahoNewClient
 		mqtt.PahoNewClient = mockPahoNewClient
 
@@ -435,6 +449,9 @@ var _ = Describe("MQTTProducer", func() {
 					IsConnectedFunc: func() bool {
 						return true
 					},
+					IsConnectionOpenFunc: func() bool {
+						return true
+					},
 					PublishFunc: func(_ string, _ byte, _ bool, _ interface{}) pahomqtt.Token {
 						return &MockToken{
 							WaitTimeoutFunc: func(_ time.Duration) bool { return false },
@@ -492,5 +509,189 @@ var _ = Describe("MQTTProducer", func() {
 			Expect(loggerHook.LastEntry().Message).To(Equal("mqtt_publish_error"))
 
 		})
+
+		Context("with a name that is not a valid MQTT topic level", func() {
+			var (
+				producer telemetry.Producer
+				ackChan  chan *telemetry.Record
+			)
+
+			BeforeEach(func() {
+				var err error
+				ackChan = make(chan *telemetry.Record, 1)
+				producer, err = mqtt.NewProducer(
+					context.Background(),
+					mockConfig,
+					mockCollector,
+					"test_namespace",
+					mockAirbrake,
+					ackChan,
+					map[string]interface{}{"alerts": true, "errors": true},
+					mockLogger,
+				)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			DescribeTable("rejects the record without publishing or acking",
+				func(topic string, msg proto.Message) {
+					producer.Produce(newTestRecord(serializer, topic, msg))
+
+					Expect(publishedTopics).To(BeEmpty())
+					Expect(ackChan).NotTo(Receive())
+					Expect(loggerHook.LastEntry().Message).To(Equal("mqtt_process_payload_error"))
+				},
+				Entry("alert name with +", "alerts", &protos.VehicleAlerts{
+					Vin: "TEST123",
+					Alerts: []*protos.VehicleAlert{
+						{Name: "GoodAlert", StartedAt: timestamppb.Now()},
+						{Name: "Bad+Alert", StartedAt: timestamppb.Now()},
+					},
+				}),
+				Entry("alert name with #", "alerts", &protos.VehicleAlerts{
+					Vin:    "TEST123",
+					Alerts: []*protos.VehicleAlert{{Name: "Bad#Alert", StartedAt: timestamppb.Now()}},
+				}),
+				Entry("error name with +", "errors", &protos.VehicleErrors{
+					Vin: "TEST123",
+					Errors: []*protos.VehicleError{
+						{Name: "GoodError", CreatedAt: timestamppb.Now()},
+						{Name: "Bad+Error", CreatedAt: timestamppb.Now()},
+					},
+				}),
+				Entry("error name with #", "errors", &protos.VehicleErrors{
+					Vin:    "TEST123",
+					Errors: []*protos.VehicleError{{Name: "Bad#Error", CreatedAt: timestamppb.Now()}},
+				}),
+				Entry("error name with a control character", "errors", &protos.VehicleErrors{
+					Vin:    "TEST123",
+					Errors: []*protos.VehicleError{{Name: "Bad\nError", CreatedAt: timestamppb.Now()}},
+				}),
+				Entry("error name with a C1 control character", "errors", &protos.VehicleErrors{
+					Vin:    "TEST123",
+					Errors: []*protos.VehicleError{{Name: "Bad\u0085Error", CreatedAt: timestamppb.Now()}},
+				}),
+				Entry("alert name with a non-character", "alerts", &protos.VehicleAlerts{
+					Vin:    "TEST123",
+					Alerts: []*protos.VehicleAlert{{Name: "Bad\uFFFEAlert", StartedAt: timestamppb.Now()}},
+				}),
+				Entry("alert name with a non-character in the FDD0 block", "alerts", &protos.VehicleAlerts{
+					Vin:    "TEST123",
+					Alerts: []*protos.VehicleAlert{{Name: "Bad\uFDD0Alert", StartedAt: timestamppb.Now()}},
+				}),
+				Entry("alert name with a zero-width space", "alerts", &protos.VehicleAlerts{
+					Vin:    "TEST123",
+					Alerts: []*protos.VehicleAlert{{Name: "Bad\u200BAlert", StartedAt: timestamppb.Now()}},
+				}),
+			)
+
+			It("publishes a name with characters MQTT allows", func() {
+				producer.Produce(newTestRecord(serializer, "errors", &protos.VehicleErrors{
+					Vin:    "TEST123",
+					Errors: []*protos.VehicleError{{Name: "Fehler: Größe/with space", CreatedAt: timestamppb.Now()}},
+				}))
+
+				Expect(publishedTopics).To(HaveKey("test/topic/TEST123/errors/Fehler: Größe/with space"))
+				Expect(ackChan).To(Receive())
+			})
+		})
+
+		Context("reliable ack", func() {
+			var (
+				producer telemetry.Producer
+				ackChan  chan *telemetry.Record
+				record   *telemetry.Record
+			)
+
+			BeforeEach(func() {
+				var err error
+				ackChan = make(chan *telemetry.Record, 1)
+				producer, err = mqtt.NewProducer(
+					context.Background(),
+					mockConfig,
+					mockCollector,
+					"test_namespace",
+					mockAirbrake,
+					ackChan,
+					map[string]interface{}{"V": true},
+					mockLogger,
+				)
+				Expect(err).NotTo(HaveOccurred())
+
+				record = newTestRecord(serializer, "V", &protos.Payload{
+					Vin: "TEST123",
+					Data: []*protos.Datum{{
+						Key:   protos.Field_VehicleName,
+						Value: &protos.Value{Value: &protos.Value_StringValue{StringValue: "My Tesla"}},
+					}},
+					CreatedAt: timestamppb.Now(),
+				})
+			})
+
+			It("acks once the record is published on an open connection", func() {
+				producer.Produce(record)
+
+				Expect(ackChan).To(Receive(Equal(record)))
+			})
+
+			It("does not ack while the connection is not open", func() {
+				connectionOpen = false
+
+				producer.Produce(record)
+
+				Expect(publishedTopics).To(HaveLen(1))
+				Expect(ackChan).NotTo(Receive())
+				Expect(loggerHook.LastEntry().Message).To(Equal("mqtt_connection_not_open"))
+			})
+
+			It("does not ack when paho starts a reconnect while the record is published", func() {
+				Expect(clientOptions.OnReconnecting).NotTo(BeNil())
+				onPublish = func() { clientOptions.OnReconnecting(nil, clientOptions) }
+
+				producer.Produce(record)
+
+				Expect(publishedTopics).To(HaveLen(1))
+				Expect(ackChan).NotTo(Receive())
+				Expect(loggerHook.LastEntry().Message).To(Equal("mqtt_connection_not_open"))
+			})
+
+			It("does not check the connection for a record type without reliable ack", func() {
+				connectionOpen = false
+				producer, err := mqtt.NewProducer(
+					context.Background(),
+					mockConfig,
+					mockCollector,
+					"test_namespace",
+					mockAirbrake,
+					ackChan,
+					map[string]interface{}{"alerts": true},
+					mockLogger,
+				)
+				Expect(err).NotTo(HaveOccurred())
+
+				producer.Produce(record)
+
+				Expect(publishedTopics).To(HaveLen(1))
+				Expect(ackChan).NotTo(Receive())
+				Expect(loggerHook.AllEntries()).NotTo(ContainElement(HaveField("Message", "mqtt_connection_not_open")))
+			})
+		})
 	})
 })
+
+func newTestRecord(serializer *telemetry.BinarySerializer, topic string, msg proto.Message) *telemetry.Record {
+	payloadBytes, err := proto.Marshal(msg)
+	Expect(err).NotTo(HaveOccurred())
+
+	message := messages.StreamMessage{
+		TXID:         []byte("1234"),
+		SenderID:     []byte("vehicle_device.TEST123"),
+		MessageTopic: []byte(topic),
+		Payload:      payloadBytes,
+	}
+	msgBytes, err := message.ToBytes()
+	Expect(err).NotTo(HaveOccurred())
+
+	record, err := telemetry.NewRecord(serializer, msgBytes, "1", true)
+	Expect(err).NotTo(HaveOccurred())
+	return record
+}

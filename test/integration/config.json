@@ -6,7 +6,8 @@
     "json_log_enable": true,
     "namespace": "tesla_telemetry",
     "reliable_ack_sources": {
-        "V": "kafka"
+        "V": "kafka",
+        "errors": "mqtt"
     },
     "kafka": {
         "bootstrap.servers": "kafka:9092",
@@ -73,6 +74,9 @@
             "pubsub",
             "logger",
             "zmq"
+        ],
+        "errors": [
+            "mqtt"
         ]
     },
     "tls": {
