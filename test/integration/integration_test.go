@@ -36,6 +36,7 @@ const (
 	zmqAddr      = "tcp://app:5284"
 	mqttBroker   = "mqtt:1883"
 	mqttTopic    = "telemetry/device-1/v/VehicleName"
+	mqttErrors   = "telemetry/device-1/errors/#"
 	kinesisHost  = "http://kinesis:4566"
 	redisAddr    = "redis:6379"
 	redisChannel = "tesla_telemetry_redis_test"
@@ -96,7 +97,7 @@ var _ = Describe("Test messages", Ordered, func() {
 		zmqConsumer, err = NewTestZMQConsumer(zmqAddr, []string{vehicleTopic, vehicleConnectivityTopic})
 		Expect(err).NotTo(HaveOccurred())
 
-		mqttConsumer, err = NewTestMQTTConsumer(mqttBroker, mqttTopic, logger)
+		mqttConsumer, err = NewTestMQTTConsumer(mqttBroker, "test-mqtt-consumer", mqttTopic, logger)
 		Expect(err).NotTo(HaveOccurred())
 
 		redisConsumer, err = NewTestRedisConsumer(redisAddr, fmt.Sprintf("consumer_%s_{%s}", vehicleTopic, deviceID), redisChannel)
@@ -296,6 +297,35 @@ var _ = Describe("Test messages", Ordered, func() {
 			VerifyConnectivityMessageBody(data)
 		})
 
+	})
+
+	Describe("errors records", Ordered, func() {
+		var mqttErrorsConsumer *TestMQTTConsumer
+
+		BeforeAll(func() {
+			var err error
+			mqttErrorsConsumer, err = NewTestMQTTConsumer(mqttBroker, "test-mqtt-errors-consumer", mqttErrors, logger)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		AfterAll(func() {
+			mqttErrorsConsumer.Close()
+		})
+
+		It("drops an error whose name is not a valid MQTT topic level and keeps publishing to MQTT", func() {
+			Expect(connection.WriteMessage(websocket.BinaryMessage, GenerateVehicleErrorsMessage(deviceID, "Bad+Error"))).To(Succeed())
+			Expect(connection.WriteMessage(websocket.BinaryMessage, GenerateVehicleErrorsMessage(deviceID, "ValidError"))).To(Succeed())
+
+			verifyAckMessage(connection, "errors")
+
+			msg, err := mqttErrorsConsumer.FetchMQTTMessage()
+			Expect(err).NotTo(HaveOccurred())
+			var vehicleError map[string]interface{}
+			Expect(json.Unmarshal(msg, &vehicleError)).To(Succeed())
+			Expect(vehicleError).To(HaveKeyWithValue("Body", "ValidError"))
+
+			Consistently(mqttErrorsConsumer.msgChan, time.Second).ShouldNot(Receive())
+		})
 	})
 
 	Describe("health checks", Ordered, func() {

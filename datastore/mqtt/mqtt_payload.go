@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"unicode"
 
 	pahomqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/teslamotors/fleet-telemetry/protos"
@@ -34,6 +35,10 @@ func (p *Producer) processVehicleAlerts(rec *telemetry.Record, payload *protos.V
 
 	// Gather the history and the most current state for each alert name
 	for _, alert := range payload.Alerts {
+		if err := validateTopicLevel(alert.Name); err != nil {
+			return nil, err
+		}
+
 		// Gather alerts history per alert name
 		alertsHistory[alert.Name] = append(alertsHistory[alert.Name], alert)
 
@@ -82,6 +87,12 @@ func (p *Producer) processVehicleAlerts(rec *telemetry.Record, payload *protos.V
 
 func (p *Producer) processVehicleErrors(rec *telemetry.Record, payload *protos.VehicleErrors) ([]pahomqtt.Token, error) {
 	var tokens []pahomqtt.Token
+
+	for _, vehicleError := range payload.Errors {
+		if err := validateTopicLevel(vehicleError.Name); err != nil {
+			return nil, err
+		}
+	}
 
 	for _, vehicleError := range payload.Errors {
 		topicName := fmt.Sprintf("%s/%s/errors/%s", p.config.TopicBase, rec.Vin, vehicleError.Name)
@@ -146,6 +157,19 @@ func vehicleErrorToMqttMap(vehicleError *protos.VehicleError) map[string]interfa
 		errorMap["CreatedAt"] = vehicleError.CreatedAt.AsTime().Format(time.RFC3339)
 	}
 	return errorMap
+}
+
+// validateTopicLevel rejects a vehicle-supplied name that is not printable or
+// contains an MQTT wildcard. Brokers close the connection on a PUBLISH whose
+// topic has a wildcard, control character, or non-character, which would drop
+// the producer connection shared by every vehicle.
+func validateTopicLevel(name string) error {
+	for _, r := range name {
+		if !unicode.IsGraphic(r) || r == '+' || r == '#' {
+			return fmt.Errorf("invalid character %q in MQTT topic level %q", r, name)
+		}
+	}
+	return nil
 }
 
 // PayloadToMap transforms a Payload into a map for mqtt purposes
