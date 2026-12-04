@@ -30,6 +30,7 @@ func StartStatusServer(config *config.Config, logger *logrus.Logger, airbrakeHan
 	mux.Handle("/status", airbrakeHandler.WithReporting(http.HandlerFunc(statusServer.Status())))
 	if socketServer != nil {
 		mux.Handle("/resync", airbrakeHandler.WithReporting(http.HandlerFunc(socketServer.HandleResync())))
+		mux.Handle("/state", airbrakeHandler.WithReporting(http.HandlerFunc(socketServer.HandleState())))
 	}
 	go func() {
 		if err := http.ListenAndServe(fmt.Sprintf(":%d", config.StatusPort), mux); err != nil {

@@ -48,6 +48,7 @@ type SocketManager struct {
 	writeChan              chan SocketMessage
 	transmitDecodedRecords bool
 	vinsSignalTracking     map[string]struct{}
+	state                  *StateStore
 }
 
 // SocketMessage represents incoming socket connection
@@ -291,6 +292,9 @@ func (sm *SocketManager) reliableAck(record *telemetry.Record) bool {
 }
 
 func (sm *SocketManager) processRecord(record *telemetry.Record) {
+	if sm.state != nil {
+		sm.state.Observe(record)
+	}
 	record.Dispatch()
 	metricsRegistry.dispatchCount.Inc(map[string]string{"record_type": record.TxType})
 }

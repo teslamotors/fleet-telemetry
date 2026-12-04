@@ -105,6 +105,12 @@ type Config struct {
 	// outages; enabling this on every reconnect can be costly at fleet scale.
 	ResyncOnConnect bool `json:"resync_on_connect,omitempty"`
 
+	// StateSnapshotPath is a directory of per-VIN JSON files holding the latest
+	// value of every field the server has received. Leave empty to keep that
+	// state in memory only. Set it so a process restart can still answer
+	// GET /state and POST /resync with the last complete field set.
+	StateSnapshotPath string `json:"state_snapshot_path,omitempty"`
+
 	VinsSignalTrackingEnabled []string `json:"vins_signal_tracking_enabled"`
 
 	// MetricCollector collects metrics for the application

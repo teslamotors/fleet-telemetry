@@ -61,11 +61,17 @@ type Server struct {
 	ackChan chan (*telemetry.Record)
 
 	reliableAckSources map[string]telemetry.Dispatcher
+
+	state *StateStore
 }
 
 // InitServer initializes the main server
 func InitServer(c *config.Config, airbrakeHandler *airbrake.Handler, producerRules map[string][]telemetry.Producer, logger *logrus.Logger, registry *SocketRegistry) (*http.Server, *Server, error) {
 
+	state, err := NewStateStore(c.StateSnapshotPath)
+	if err != nil {
+		return nil, nil, err
+	}
 	socketServer := &Server{
 		DispatchRules:      producerRules,
 		metricsCollector:   c.MetricCollector,
@@ -74,6 +80,7 @@ func InitServer(c *config.Config, airbrakeHandler *airbrake.Handler, producerRul
 		registry:           registry,
 		ackChan:            c.AckChan,
 		reliableAckSources: c.ReliableAckSources,
+		state:              state,
 	}
 	registerServerMetricsOnce(socketServer.metricsCollector)
 
@@ -138,6 +145,7 @@ func (s *Server) ServeBinaryWs(config *config.Config) func(w http.ResponseWriter
 
 			binarySerializer := telemetry.NewBinarySerializer(requestIdentity, s.DispatchRules, s.logger)
 			socketManager := NewSocketManager(ctx, requestIdentity, ws, config, s.logger)
+			socketManager.state = s.state
 			s.registerSocket(socketManager, binarySerializer)
 			defer s.deregisterSocket(socketManager, binarySerializer)
 

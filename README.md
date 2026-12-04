@@ -59,6 +59,7 @@ For ease of installation and operation, run Fleet Telemetry on Kubernetes or a s
   "reliable_ack": bool - for use with reliable datastores, recommend setting to true with kafka,
   "transmit_decoded_records": bool - if true, transmit JSON to dispatchers instead of proto.
   "resync_on_connect": bool - if true, request a full field true-up whenever a vehicle connects (costly at scale; prefer POST /resync),
+  "state_snapshot_path": string - directory of per-VIN JSON snapshots so GET /state and POST /resync survive a restart,
   "monitoring": {
     "prometheus_metrics_port": int,
     "profiler_port": int,
@@ -188,21 +189,23 @@ Fleet Telemetry sends ack messages back to the vehicle. This is useful for appli
 ## Recovering vehicle state after an outage
 Vehicles send fields on change. If your backend is down or loses stored state, you can miss updates even though the vehicle remained online.
 
-**Short disconnects (vehicle ↔ fleet-telemetry):** The vehicle buffers up to ~5000 messages and delivers them on reconnect. Prefer `reliable_ack_sources` on the server and `delivery_policy: "latest"` on the vehicle config so un-acked data is resent (payloads may set `is_resend=true`). Do **not** delete/recreate `fleet_telemetry_config` for every vehicle to force a dump — that is expensive and discouraged.
+**What the server already has:** every `V` payload is merged into a per-VIN snapshot. Unchanged fields stay put, so the snapshot is the complete last-known state, not only the latest delta. Each merged payload increments a per-VIN `seq`, which is also added to dispatcher metadata, so a backend can see a gap. Set `state_snapshot_path` to a directory and the snapshot is reloaded after a process restart.
 
-**Backend outage / lost state (application controlled):** When you need a true-up for specific VINs, call the status server:
+**Short disconnects (vehicle ↔ fleet-telemetry):** The vehicle buffers up to 5000 messages (at least 2,500 seconds) and reconnects with a backoff capped at 30 seconds. Set `reliable_ack_sources` on the server and `delivery_policy: "latest"` on the vehicle config. Unacked data is resent with `is_resend=true`, and those records fold back into the snapshot. Do **not** delete and recreate `fleet_telemetry_config` for every vehicle.
+
+**Read the complete state after an outage:**
 
 ```bash
+curl "http://localhost:${STATUS_PORT}/state?vin=VINHERE"
+
 curl -X POST "http://localhost:${STATUS_PORT}/resync" \
   -H 'Content-Type: application/json' \
   -d '{"vin":"VINHERE","fields":["Gear","ChargeState"]}'
 ```
 
-Omit `fields` (or pass `[]`) to request all configured fields. The server forwards a WebSocket control message (`topic=resync`) on each active socket for that VIN. Requires `status_port` to be configured. The vehicle must be currently connected; otherwise the API returns HTTP 409.
+`GET /state` returns every field stored for that VIN. `POST /resync` returns the same snapshot, limited to `fields` when that list is set, and also writes a `topic=resync` WebSocket frame to each live socket so a connected vehicle can publish a fresh copy. If the vehicle is offline the call still returns the stored fields (`firmware_refresh` is `offline`, `sockets_notified` is 0). It returns HTTP 409 only when there is no snapshot and no socket. Requires `status_port`.
 
-Optional server config `resync_on_connect: true` automatically requests a full true-up whenever a vehicle socket connects. Prefer the `/resync` API for rare outages — enabling resync on every reconnect can be costly at fleet scale.
-
-> Note: vehicle firmware must honor the `resync` control message for fields to be re-published. This server-side API is the application-controlled path discussed in [#246](https://github.com/teslamotors/fleet-telemetry/issues/246).
+Optional `resync_on_connect: true` asks for a fresh copy on every connect. Leave it off at fleet scale and call `/resync` when you actually lost state.
 
 ## Detecting Vehicle Connectivity Changes
 On the vehicle, Fleet Telemetry client behave similarly to how the connectivity engine for vehicle commands. Therefore we can use Fleet Telemetry connectivity event to assume when a vehicle is online. Note that it is a proxy, but if configured properly Fleet Telemetry connectivity time should match vehicle connectivity state in 99%+. To enable connectivity events simply add the `connectivity` records in the list of events in [server_config.json](./examples/server_config.json) file:

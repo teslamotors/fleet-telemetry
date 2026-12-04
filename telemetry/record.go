@@ -33,17 +33,20 @@ var (
 // Record is a structs that represents the telemetry records vehicles send to the backend
 // vin is used as kafka produce partitioning key by default, can be configured to random
 type Record struct {
-	ProduceTime            time.Time
-	ReceivedTimestamp      int64
-	Serializer             *BinarySerializer
-	SocketID               string
-	Timestamp              int64
-	Txid                   string
-	TxType                 string
-	TripID                 string
-	DeviceClientVersion    string
-	Version                int
-	Vin                    string
+	ProduceTime         time.Time
+	ReceivedTimestamp   int64
+	Serializer          *BinarySerializer
+	SocketID            string
+	Timestamp           int64
+	Txid                string
+	TxType              string
+	TripID              string
+	DeviceClientVersion string
+	Version             int
+	Vin                 string
+	// DispatchSeq is the per-VIN count of merged vehicle payloads. Backends use
+	// it to notice a gap. Zero means this record did not update vehicle state.
+	DispatchSeq            uint64
 	PayloadBytes           []byte
 	RawBytes               []byte
 	transmitDecodedRecords bool
@@ -86,6 +89,9 @@ func (record *Record) Metadata() map[string]string {
 	metadata["txtype"] = record.TxType
 	metadata["version"] = fmt.Sprint(record.Version)
 	metadata["device_client_version"] = record.DeviceClientVersion
+	if record.DispatchSeq > 0 {
+		metadata["seq"] = fmt.Sprint(record.DispatchSeq)
+	}
 	return metadata
 }
 

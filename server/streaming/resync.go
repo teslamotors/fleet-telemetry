@@ -11,6 +11,7 @@ import (
 
 	logrus "github.com/teslamotors/fleet-telemetry/logger"
 	"github.com/teslamotors/fleet-telemetry/messages"
+	"github.com/teslamotors/fleet-telemetry/telemetry"
 )
 
 const resyncTopic = "resync"
@@ -23,10 +24,16 @@ type ResyncRequest struct {
 }
 
 // ResyncResponse is returned by POST /resync.
+// State is the merged last value of each requested field, which is available
+// even when the vehicle is offline. Seq increases once per merged payload.
 type ResyncResponse struct {
-	VIN             string   `json:"vin"`
-	SocketsNotified int      `json:"sockets_notified"`
-	Fields          []string `json:"fields,omitempty"`
+	VIN             string                     `json:"vin"`
+	SocketsNotified int                        `json:"sockets_notified"`
+	Fields          []string                   `json:"fields,omitempty"`
+	Seq             uint64                     `json:"seq,omitempty"`
+	State           map[string]json.RawMessage `json:"state,omitempty"`
+	UpdatedAt       string                     `json:"updated_at,omitempty"`
+	FirmwareRefresh string                     `json:"firmware_refresh"`
 }
 
 // HandleResync requests that a connected vehicle resend telemetry fields.
@@ -54,25 +61,79 @@ func (s *Server) HandleResync() http.HandlerFunc {
 
 		notified, err := s.RequestVehicleResync(req.VIN, req.Fields)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		resp := ResyncResponse{
+			VIN:             req.VIN,
+			SocketsNotified: notified,
+			Fields:          req.Fields,
+			FirmwareRefresh: "offline",
+		}
+		if notified > 0 {
+			resp.FirmwareRefresh = "sent"
+		}
+		if s.state != nil {
+			if state, ok := s.state.Get(req.VIN); ok {
+				state = filterVehicleState(state, req.Fields)
+				resp.Seq = state.Seq
+				resp.State = state.Fields
+				if !state.UpdatedAt.IsZero() {
+					resp.UpdatedAt = state.UpdatedAt.Format(time.RFC3339Nano)
+				}
+			}
+		}
+		if notified == 0 && len(resp.State) == 0 {
+			http.Error(w, fmt.Sprintf("no stored state and no active websocket for vin %s", req.VIN), http.StatusConflict)
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(ResyncResponse{
-			VIN:             req.VIN,
-			SocketsNotified: notified,
-			Fields:          req.Fields,
-		})
+		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+// HandleState returns the merged field snapshot for a VIN.
+func (s *Server) HandleState() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		vin := r.URL.Query().Get("vin")
+		if vin == "" {
+			http.Error(w, "vin is required", http.StatusBadRequest)
+			return
+		}
+		if s.state == nil {
+			http.Error(w, "state store is not configured", http.StatusNotFound)
+			return
+		}
+		state, ok := s.state.Get(vin)
+		if !ok {
+			http.Error(w, "no state for vin", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(state)
+	}
+}
+
+// ObserveTelemetry merges one vehicle payload into the field snapshot.
+func (s *Server) ObserveTelemetry(record *telemetry.Record) {
+	if s.state != nil {
+		s.state.Observe(record)
 	}
 }
 
 // RequestVehicleResync sends a resync control message on every active socket for vin.
-// Returns the number of sockets notified.
+// Returns the number of sockets notified. Zero is not an error: the caller still
+// receives the stored field snapshot when the vehicle is offline.
 func (s *Server) RequestVehicleResync(vin string, fields []string) (int, error) {
 	sockets := s.registry.GetSocketsForDevice(vin)
 	if len(sockets) == 0 {
-		return 0, fmt.Errorf("no active websocket for vin %s", vin)
+		return 0, nil
 	}
 
 	payload, err := buildResyncMessage(vin, fields)
