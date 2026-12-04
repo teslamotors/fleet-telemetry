@@ -200,12 +200,14 @@ var _ = Describe("Socket handler test", func() {
 		logger, _ := logrus.NoOpLogger()
 		spy := &spyProducer{captured: make(chan *telemetry.Record, 8)}
 
+		immediate := 0
 		conf := &config.Config{
 			RateLimit: &config.RateLimit{
 				MessageLimit:              100,
 				MessageIntervalTimeSecond: 1 * time.Second,
 			},
-			MetricCollector: noop.NewCollector(),
+			MetricCollector:                    noop.NewCollector(),
+			ConnectivityDisconnectGraceSeconds: &immediate,
 		}
 
 		registry := streaming.NewSocketRegistry()
@@ -256,6 +258,60 @@ var _ = Describe("Socket handler test", func() {
 		Eventually(spy.captured).Should(Receive(&disconnected))
 		Expect(connectivityStatus(disconnected)).To(Equal(protos.ConnectivityEvent_DISCONNECTED))
 		Expect(disconnected.Vin).To(Equal("device-1"))
+		Consistently(spy.captured, 200*time.Millisecond).ShouldNot(Receive())
+	})
+
+	It("keeps one VIN session across a reconnect gap (#244)", func() {
+		logger, _ := logrus.NoOpLogger()
+		spy := &spyProducer{captured: make(chan *telemetry.Record, 8)}
+		grace := 1
+		conf := &config.Config{
+			RateLimit: &config.RateLimit{
+				MessageLimit:              100,
+				MessageIntervalTimeSecond: 1 * time.Second,
+			},
+			MetricCollector:                    noop.NewCollector(),
+			ConnectivityDisconnectGraceSeconds: &grace,
+		}
+
+		registry := streaming.NewSocketRegistry()
+		producerRules = map[string][]telemetry.Producer{"connectivity": {spy}}
+		_, s, err := streaming.InitServer(conf, airbrake.NewAirbrakeHandler(nil), producerRules, logger, registry)
+		Expect(err).NotTo(HaveOccurred())
+
+		cert := makeCert("device-1", "TeslaMotors")
+		tlsState := &tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{cert},
+			VerifiedChains:   [][]*x509.Certificate{{cert}},
+		}
+		srv := httptest.NewServer(withTLSState(http.HandlerFunc(s.ServeBinaryWs(conf)), tlsState))
+		defer srv.Close()
+		u, _ := url.Parse(srv.URL)
+		u.Scheme = "ws"
+		dialer := &websocket.Dialer{HandshakeTimeout: 1 * time.Second}
+
+		headers := http.Header{}
+		headers.Set("X-TXID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+		headers.Set("X-Network-Interface", "wifi")
+		first, _, err := dialer.Dial(u.String(), headers)
+		Expect(err).NotTo(HaveOccurred())
+
+		var connected *telemetry.Record
+		Eventually(spy.captured).Should(Receive(&connected))
+		Expect(connectivityStatus(connected)).To(Equal(protos.ConnectivityEvent_CONNECTED))
+
+		Expect(first.Close()).To(Succeed())
+		Consistently(spy.captured, 300*time.Millisecond).ShouldNot(Receive())
+
+		headers.Set("X-TXID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+		second, _, err := dialer.Dial(u.String(), headers)
+		Expect(err).NotTo(HaveOccurred())
+		Consistently(spy.captured, 300*time.Millisecond).ShouldNot(Receive())
+
+		Expect(second.Close()).To(Succeed())
+		var disconnected *telemetry.Record
+		Eventually(spy.captured, 3*time.Second).Should(Receive(&disconnected))
+		Expect(connectivityStatus(disconnected)).To(Equal(protos.ConnectivityEvent_DISCONNECTED))
 		Consistently(spy.captured, 200*time.Millisecond).ShouldNot(Receive())
 	})
 })

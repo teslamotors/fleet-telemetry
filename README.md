@@ -57,6 +57,7 @@ For ease of installation and operation, run Fleet Telemetry on Kubernetes or a s
   "namespace": string - kafka topic prefix,
   "reliable_ack": bool - for use with reliable datastores, recommend setting to true with kafka,
   "transmit_decoded_records": bool - if true, transmit JSON to dispatchers instead of proto.
+  "connectivity_disconnect_grace_seconds": int - seconds to hold DISCONNECTED after the last socket for a VIN closes (default 15; 0 publishes immediately),
   "monitoring": {
     "prometheus_metrics_port": int,
     "profiler_port": int,
@@ -186,7 +187,7 @@ Fleet Telemetry sends ack messages back to the vehicle. This is useful for appli
 ## Detecting Vehicle Connectivity Changes
 On the vehicle, Fleet Telemetry client behave similarly to how the connectivity engine for vehicle commands. Therefore we can use Fleet Telemetry connectivity event to assume when a vehicle is online. Note that it is a proxy, but if configured properly Fleet Telemetry connectivity time should match vehicle connectivity state in 99%+.
 
-Connectivity events are emitted at the **VIN level**, not per WebSocket. A vehicle may open more than one socket at a time (for example wifi and cellular, or a reconnect that overlaps the previous connection). The server publishes `CONNECTED` when the first socket for a VIN becomes active and `DISCONNECTED` only when the last socket for that VIN closes. Intermediate socket churn does not produce additional connectivity events, so consumers can treat the stream as an online/offline signal without false offline gaps while data is still flowing.
+Connectivity events are one online session per VIN. `CONNECTED` is published when the first socket opens. `DISCONNECTED` is published only after every socket for that VIN has been gone for `connectivity_disconnect_grace_seconds` (default 15). A second socket, whether it overlaps the first (wifi and cellular) or shows up a few seconds later (reconnect), does not emit another `CONNECTED` and does not emit `DISCONNECTED` in the gap. Consumers can treat the pair as the vehicle online/offline signal: data keeps flowing for the whole session, and a brief drop no longer looks like the car went to sleep. Set the grace to `0` to publish `DISCONNECTED` on the last socket close.
 
 To enable connectivity events simply add the `connectivity` records in the list of events in [server_config.json](./examples/server_config.json) file:
 
