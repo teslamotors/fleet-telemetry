@@ -61,6 +61,17 @@ type Server struct {
 	ackChan chan (*telemetry.Record)
 
 	reliableAckSources map[string]telemetry.Dispatcher
+
+	// disconnectGrace delays VIN-level DISCONNECTED so a reconnect gap is not a flap.
+	disconnectGrace   time.Duration
+	pendingMu         sync.Mutex
+	pendingDisconnect map[string]*pendingVINDisconnect
+}
+
+type pendingVINDisconnect struct {
+	cancel     context.CancelFunc
+	socket     *SocketManager
+	serializer *telemetry.BinarySerializer
 }
 
 // InitServer initializes the main server
@@ -74,6 +85,8 @@ func InitServer(c *config.Config, airbrakeHandler *airbrake.Handler, producerRul
 		registry:           registry,
 		ackChan:            c.AckChan,
 		reliableAckSources: c.ReliableAckSources,
+		disconnectGrace:    connectivityGrace(c),
+		pendingDisconnect:  make(map[string]*pendingVINDisconnect),
 	}
 	registerServerMetricsOnce(socketServer.metricsCollector)
 
@@ -190,17 +203,83 @@ func (s *Server) dispatchConnectivityEvent(sm *SocketManager, serializer *teleme
 	return nil
 }
 
+func connectivityGrace(c *config.Config) time.Duration {
+	if c == nil || c.ConnectivityDisconnectGraceSeconds == nil {
+		return 15 * time.Second
+	}
+	return time.Duration(*c.ConnectivityDisconnectGraceSeconds) * time.Second
+}
+
 func (s *Server) registerSocket(sm *SocketManager, serializer *telemetry.BinarySerializer) {
-	s.registry.RegisterSocket(sm)
+	// A socket that arrives while DISCONNECTED is being held open continues the
+	// same VIN session. That covers wifi/cellular overlap and a reconnect that
+	// does not overlap the previous socket.
+	continued := s.cancelPendingDisconnect(sm.requestIdentity.DeviceID)
+	if !s.registry.RegisterSocket(sm) || continued {
+		return
+	}
 	event := protos.ConnectivityEvent_CONNECTED
 	if err := s.dispatchConnectivityEvent(sm, serializer, event); err != nil {
 		s.logger.ErrorLog("connectivity_registeration_error", err, logrus.LogInfo{"deviceID": sm.requestIdentity.DeviceID, "event": event})
 	}
-
 }
 
 func (s *Server) deregisterSocket(sm *SocketManager, serializer *telemetry.BinarySerializer) {
-	s.registry.DeregisterSocket(sm)
+	// Only the last socket for a VIN can end the session. The event itself waits
+	// out disconnectGrace so a short reconnect is not published as offline (#244).
+	if !s.registry.DeregisterSocket(sm) {
+		return
+	}
+	s.scheduleDisconnect(sm, serializer)
+}
+
+func (s *Server) scheduleDisconnect(sm *SocketManager, serializer *telemetry.BinarySerializer) {
+	if s.disconnectGrace <= 0 {
+		s.emitDisconnect(sm, serializer)
+		return
+	}
+	deviceID := sm.requestIdentity.DeviceID
+	ctx, cancel := context.WithCancel(context.Background())
+	s.pendingMu.Lock()
+	if previous, ok := s.pendingDisconnect[deviceID]; ok {
+		previous.cancel()
+	}
+	s.pendingDisconnect[deviceID] = &pendingVINDisconnect{cancel: cancel, socket: sm, serializer: serializer}
+	s.pendingMu.Unlock()
+
+	go func() {
+		timer := time.NewTimer(s.disconnectGrace)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		s.pendingMu.Lock()
+		current, ok := s.pendingDisconnect[deviceID]
+		if !ok || current.socket != sm {
+			s.pendingMu.Unlock()
+			return
+		}
+		delete(s.pendingDisconnect, deviceID)
+		s.pendingMu.Unlock()
+		s.emitDisconnect(sm, serializer)
+	}()
+}
+
+func (s *Server) cancelPendingDisconnect(deviceID string) bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	pending, ok := s.pendingDisconnect[deviceID]
+	if !ok {
+		return false
+	}
+	delete(s.pendingDisconnect, deviceID)
+	pending.cancel()
+	return true
+}
+
+func (s *Server) emitDisconnect(sm *SocketManager, serializer *telemetry.BinarySerializer) {
 	event := protos.ConnectivityEvent_DISCONNECTED
 	if err := s.dispatchConnectivityEvent(sm, serializer, event); err != nil {
 		s.logger.ErrorLog("connectivity_deregisteration_error", err, logrus.LogInfo{"deviceID": sm.requestIdentity.DeviceID, "event": event})

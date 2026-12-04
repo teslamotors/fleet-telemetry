@@ -100,6 +100,12 @@ type Config struct {
 	// when vehicle configuration has prefer_typed set to true, enum fields will have a prefix
 	TransmitDecodedRecords bool `json:"transmit_decoded_records,omitempty"`
 
+	// ConnectivityDisconnectGraceSeconds is how long to wait after the last socket
+	// for a VIN closes before publishing DISCONNECTED. A reconnect inside the window
+	// keeps the same online session, so brief gaps do not flap. Nil uses 15 seconds.
+	// Set to 0 to publish DISCONNECTED as soon as the last socket closes.
+	ConnectivityDisconnectGraceSeconds *int `json:"connectivity_disconnect_grace_seconds,omitempty"`
+
 	VinsSignalTrackingEnabled []string `json:"vins_signal_tracking_enabled"`
 
 	// MetricCollector collects metrics for the application
