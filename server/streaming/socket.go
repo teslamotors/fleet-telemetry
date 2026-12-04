@@ -48,6 +48,7 @@ type SocketManager struct {
 	writeChan              chan SocketMessage
 	transmitDecodedRecords bool
 	vinsSignalTracking     map[string]struct{}
+	state                  *StateStore
 }
 
 // SocketMessage represents incoming socket connection
@@ -150,6 +151,11 @@ func (sm *SocketManager) GetNetworkInterface() string {
 func (sm *SocketManager) ListenToWriteChannel() SocketMessage {
 	msg := <-sm.writeChan
 	return msg
+}
+
+// Send enqueues a binary/text frame to the vehicle on this socket.
+func (sm *SocketManager) Send(msgType int, msg []byte) {
+	sm.writeChan <- SocketMessage{MsgType: msgType, Msg: msg}
 }
 
 // Close shuts down a socket connection for a single client and log metrics
@@ -286,6 +292,9 @@ func (sm *SocketManager) reliableAck(record *telemetry.Record) bool {
 }
 
 func (sm *SocketManager) processRecord(record *telemetry.Record) {
+	if sm.state != nil {
+		sm.state.Observe(record)
+	}
 	record.Dispatch()
 	metricsRegistry.dispatchCount.Inc(map[string]string{"record_type": record.TxType})
 }
