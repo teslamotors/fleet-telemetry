@@ -89,15 +89,18 @@ validate_create() {
   local updated
   updated=$(jq -r '.updated_vehicles // 0' <<<"$body")
 
-  local max_configs_count
-  max_configs_count=$(jq -r '(.skipped_vehicles.max_configs // []) | length' <<<"$body")
+  local skipped
+  skipped=$(jq -r '
+    (.skipped_vehicles // {})
+    | to_entries
+    | map(select((.value | type) == "array" and (.value | length) > 0) | "\(.key): \(.value | join(", "))")
+    | join("; ")
+  ' <<<"$body")
 
-  echo "updated_vehicles=$updated skipped_max_configs=$max_configs_count"
+  echo "updated_vehicles=$updated skipped=${skipped:-none}"
 
-  if [[ "$max_configs_count" != "0" ]]; then
-    local vins
-    vins=$(jq -r '(.skipped_vehicles.max_configs // []) | join(", ")' <<<"$body")
-    die "CREATE skipped VIN(s) with max_configs: $vins. Vehicle already has the maximum number of telemetry configurations."
+  if [[ -n "$skipped" ]]; then
+    die "CREATE skipped vehicles ($skipped). Documented reasons: missing_key (virtual key not on the car), unsupported_hardware, unsupported_firmware, max_configs (Fleet API create currently rejects a vehicle that already has five telemetry configs). Fix that reason, then CREATE again."
   fi
 
   if [[ "$updated" == "0" || "$updated" == "null" ]]; then
@@ -107,7 +110,7 @@ validate_create() {
   warning "CREATE reports updated_vehicles=$updated, but this alone is not proof of success."
   warning "A vehicle at the app limit can still look updated while GET returns synced=true with config=null."
   warning "Always run: $0 get <get_response.json>"
-  success "CREATE response has no max_configs skips; confirm with GET before relying on streaming."
+  success "CREATE response has no skipped vehicles; confirm with GET before relying on streaming."
 }
 
 require_jq
