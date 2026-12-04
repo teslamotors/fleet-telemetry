@@ -34,8 +34,16 @@ By configuring `fleet_telemetry_config`, individual owners and fleet operators c
 9. Pair the application's virtual key to the vehicle(s). See documentation here: https://developer.tesla.com/docs/fleet-api/virtual-keys/developer-guide.
 10. Configure and run the [vehicle-command proxy](https://github.com/teslamotors/vehicle-command#installation-and-configuration) with the application private key.
 11. Configure vehicle(s) with the [fleet_telemetry_config](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints#fleet-telemetry-config-create) endpoint.
-12. Wait for `synced` to be true when getting [fleet_telemetry_config](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints#fleet-telemetry-config-get).
+    - Treat any `skipped_vehicles` entry as failure. Fleet API documents `missing_key`, `unsupported_hardware`, `unsupported_firmware`, and `max_configs` (a vehicle that already has five telemetry configs).
+    - Do **not** treat `updated_vehicles >= 1` alone as success. A vehicle at the app limit has been observed to return an update count while the config was never applied ([#294](https://github.com/teslamotors/fleet-telemetry/issues/294)).
+12. Confirm the configuration was actually adopted with [fleet_telemetry_config get](https://developer.tesla.com/docs/fleet-api/endpoints/vehicle-endpoints#fleet-telemetry-config-get):
+    - Require `synced` to be `true` **and** `config` to be non-null for your application. GET still documents a limit of three streaming configs; `limit_reached: true` means a new app cannot be added.
+    - `synced: true` with `config: null` means the vehicle did not apply your config. Free a slot (remove another app's telemetry config or virtual key), or fix `missing_key` / firmware / hardware, then CREATE again. A previously rejected config is not applied when a slot opens.
+    - Helper: `./tools/check_fleet_telemetry_config.sh create create_response.json` then `./tools/check_fleet_telemetry_config.sh get get_response.json`. The script exits 0 only when CREATE skipped nobody and GET shows a real config.
 13. Vehicles will connect and stream data directly to the hosted fleet-telemetry server. To diagnose connection or streaming problems use the [fleet_telemetry_errors](https://developer.tesla.com/docs/fleet-api/endpoints/partner-endpoints#fleet-telemetry-errors) endpoint.
+
+### Multiple applications on one vehicle
+Fleet API create rejects a sixth configuration with `skipped_vehicles.max_configs` (five already present). Fleet API get still reports `limit_reached` at three streaming configs. Either response, and a GET of `synced: true` with `config: null`, means this app will not stream. `check_fleet_telemetry_config.sh` fails those cases, plus `missing_key`, `unsupported_hardware`, and `unsupported_firmware`, so a CREATE body that merely says `updated_vehicles: 1` is not treated as success.
 
 ### Install on Kubernetes with Helm Chart (recommended)
 For ease of installation and operation, run Fleet Telemetry on Kubernetes or a similar environment. Helm Charts help define, install, and upgrade applications on Kubernetes. A reference helm chart is available [here](https://github.com/teslamotors/helm-charts/blob/main/charts/fleet-telemetry/README.md).
