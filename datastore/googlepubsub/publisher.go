@@ -28,6 +28,13 @@ type Producer struct {
 	airbrakeHandler    *airbrake.Handler
 	ackChan            chan (*telemetry.Record)
 	reliableAckTxTypes map[string]interface{}
+	// mu guards topics and closed. topics holds one *pubsub.Topic per topic
+	// name, created on first use: each Topic batches the messages published
+	// through it, so it is reused across records and stopped when the producer
+	// closes.
+	mu     sync.Mutex
+	topics map[string]*pubsub.Topic
+	closed bool
 }
 
 // Metrics stores metrics reported from this package
@@ -42,6 +49,8 @@ type Metrics struct {
 var (
 	metricsRegistry Metrics
 	metricsOnce     sync.Once
+
+	errProducerClosed = errors.New("pubsub producer is closed")
 )
 
 func configurePubsub(projectID string) (*pubsub.Client, error) {
@@ -74,6 +83,7 @@ func NewProducer(prometheusEnabled bool, projectID string, namespace string, met
 		airbrakeHandler:    airbrakeHandler,
 		ackChan:            ackChan,
 		reliableAckTxTypes: reliableAckTxTypes,
+		topics:             make(map[string]*pubsub.Topic),
 	}
 	p.logger.ActivityLog("pubsub_registered", logrus.LogInfo{"project": projectID, "namespace": namespace})
 	return p, nil
@@ -101,8 +111,13 @@ func (p *Producer) Produce(entry *telemetry.Record) {
 	ctx := context.Background()
 
 	topicName := telemetry.BuildTopicName(p.namespace, entry.TxType)
-	pubsubTopic := p.pubsubClient.Topic(topicName)
 	logInfo := logrus.LogInfo{"topic_name": topicName, "txid": entry.Txid}
+	pubsubTopic, err := p.topic(topicName)
+	if err != nil {
+		p.ReportError("pubsub_err", err, logInfo)
+		metricsRegistry.errorCount.Inc(map[string]string{"record_type": entry.TxType})
+		return
+	}
 
 	entry.ProduceTime = time.Now()
 	result := pubsubTopic.Publish(ctx, &pubsub.Message{
@@ -121,8 +136,36 @@ func (p *Producer) Produce(entry *telemetry.Record) {
 
 }
 
-// Close the producer
+// topic returns the Topic for topicName, creating it on first use
+func (p *Producer) topic(topicName string) (*pubsub.Topic, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, errProducerClosed
+	}
+	t, ok := p.topics[topicName]
+	if !ok {
+		t = p.pubsubClient.Topic(topicName)
+		p.topics[topicName] = t
+	}
+	return t, nil
+}
+
+// Close the producer, sending any messages still waiting to be batched.
+// Calls after the first return nil.
 func (p *Producer) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	topics := p.topics
+	p.topics = nil
+	p.mu.Unlock()
+	for _, t := range topics {
+		t.Stop()
+	}
 	return p.pubsubClient.Close()
 }
 
