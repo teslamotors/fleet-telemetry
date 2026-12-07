@@ -151,9 +151,14 @@ func (p *Producer) topic(topicName string) (*pubsub.Topic, error) {
 	return t, nil
 }
 
-// Close the producer, sending any messages still waiting to be batched
+// Close the producer, sending any messages still waiting to be batched.
+// Calls after the first return nil.
 func (p *Producer) Close() error {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
 	p.closed = true
 	topics := p.topics
 	p.topics = nil

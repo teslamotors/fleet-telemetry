@@ -50,6 +50,11 @@ var _ = Describe("GooglePubsubProducer", func() {
 		reactor = &publishReactor{release: make(chan struct{})}
 		close(reactor.release)
 		server = pstest.NewServer(pstest.ServerReactorOption{FuncName: "Publish", Reactor: reactor})
+		if prev, ok := os.LookupEnv("PUBSUB_EMULATOR_HOST"); ok {
+			DeferCleanup(os.Setenv, "PUBSUB_EMULATOR_HOST", prev)
+		} else {
+			DeferCleanup(os.Unsetenv, "PUBSUB_EMULATOR_HOST")
+		}
 		Expect(os.Setenv("PUBSUB_EMULATOR_HOST", server.Addr)).To(Succeed())
 
 		logger, _ := logrus.NoOpLogger()
@@ -74,12 +79,12 @@ var _ = Describe("GooglePubsubProducer", func() {
 			}
 		}
 		if producer != nil {
-			_ = producer.Close()
+			// Also covers a second Close in the specs that already closed it
+			Expect(producer.Close()).To(Succeed())
 		}
 		if server != nil {
 			_ = server.Close()
 		}
-		Expect(os.Unsetenv("PUBSUB_EMULATOR_HOST")).To(Succeed())
 	})
 
 	It("batches concurrent records into shared publish requests", func() {
