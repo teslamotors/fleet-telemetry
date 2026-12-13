@@ -110,6 +110,11 @@ For ease of installation and operation, run Fleet Telemetry on Kubernetes or a s
   "tls": {
     "server_cert": string - server cert location,
     "server_key": string - server key location
+  },
+  "trusted_proxy": { // optional, off by default. See "Running behind a reverse proxy"
+    "enabled": bool,
+    "client_cert_header": string - header carrying the client cert chain, default "X-Client-Cert",
+    "allowed_cidrs": [string] - networks the proxy connects from, default loopback only
   }
 }
 ```
@@ -153,6 +158,70 @@ spec:
   type: LoadBalancer
 ```
 
+
+## Running behind a reverse proxy
+
+By default fleet-telemetry terminates mTLS itself and takes the vehicle identity from the client
+certificate in its own TLS handshake. To run it behind a reverse proxy (for example to share port
+443 with other services), the proxy can terminate mTLS, verify the vehicle certificate, and forward
+it in a header. Enable this explicitly with `trusted_proxy`:
+
+```json
+"tls": { "ca_file": "/etc/fleet-telemetry/extra_ca.pem" },
+"trusted_proxy": {
+  "enabled": true,
+  "client_cert_header": "X-Client-Cert",
+  "allowed_cidrs": ["127.0.0.1/32", "::1/128"]
+}
+```
+
+- Off by default. Without `trusted_proxy.enabled`, the header is ignored.
+- Without `tls.server_cert`/`tls.server_key` the server listens on plain HTTP for the proxy. With them, it
+  listens on TLS but does not require client certificates.
+- If a client presents a TLS client certificate directly while `trusted_proxy` is enabled, the connection is
+  rejected and an error is logged: it means vehicles can reach the server without the proxy. Disable
+  `trusted_proxy`, or make sure only the proxy can connect.
+- Only requests from `allowed_cidrs` (default: loopback) are accepted.
+- The forwarded certificate is still verified against the Tesla CA (plus `tls.ca_file`), with any
+  intermediates forwarded after the leaf, so a misconfigured proxy cannot inject arbitrary identities.
+- The header may hold PEM (raw, single-line or URL-encoded) or comma-separated base64 DER, leaf first.
+
+The proxy must require and verify client certificates against the Tesla CA
+([config/files/prod_ca.crt](./config/files/prod_ca.crt)), pass WebSocket upgrades through, and always
+overwrite the header so clients cannot set it themselves.
+
+Caddy:
+```
+telemetry.example.com {
+  tls {
+    client_auth {
+      mode require_and_verify
+      trusted_ca_cert_file /etc/caddy/tesla_prod_ca.crt
+    }
+  }
+  reverse_proxy 127.0.0.1:4443 {
+    header_up X-Client-Cert {http.request.tls.client.certificate_der_base64}
+  }
+}
+```
+
+nginx:
+```
+ssl_client_certificate /etc/nginx/tesla_prod_ca.crt;
+ssl_verify_client on;
+ssl_verify_depth 3;
+location / {
+  proxy_pass http://127.0.0.1:4443;
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+}
+```
+
+When the vehicle sends an intermediate certificate that is not in the Tesla CA file, forward the
+full chain (leaf first). Caddy and nginx forward only the leaf, which works when the trusted CA file
+contains the intermediates, as `prod_ca.crt` does.
 
 ## Vehicle Compatibility
 
