@@ -55,6 +55,10 @@ type Config struct {
 	// UseDefaultEngCA overrides default CA to eng
 	UseDefaultEngCA bool `json:"use_default_eng_ca"`
 
+	// TrustedProxy lets the server run behind a reverse proxy that terminates mTLS and
+	// forwards the vehicle's client certificate in an HTTP header. Disabled by default.
+	TrustedProxy *TrustedProxy `json:"trusted_proxy,omitempty"`
+
 	// RateLimit is a configuration for the ratelimit
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 
@@ -304,12 +308,71 @@ func (c *Config) VinsToTrack() map[string]struct{} {
 	return output
 }
 
-// ExtractServiceTLSConfig return the TLS config needed for stating the mTLS Server
-func (c *Config) ExtractServiceTLSConfig(logger *logrus.Logger) (*tls.Config, error) {
-	if c.TLS == nil {
-		return nil, errors.New("tls config is empty - telemetry server is mTLS only, make sure to provide certificates in the config")
-	}
+// TrustedProxy configures reading the vehicle client certificate from a header set by a
+// reverse proxy that terminates mTLS, instead of from the server's own TLS handshake.
+type TrustedProxy struct {
+	// Enabled turns on proxy mode. It is off by default.
+	Enabled bool `json:"enabled"`
 
+	// ClientCertHeader is the header holding the client certificate chain, leaf first.
+	// Accepted encodings: PEM (raw or URL-encoded, e.g. nginx $ssl_client_escaped_cert)
+	// or comma-separated base64 DER (e.g. Caddy {http.request.tls.client.certificate_der_base64},
+	// Traefik X-Forwarded-Tls-Client-Cert). Defaults to DefaultClientCertHeader.
+	ClientCertHeader string `json:"client_cert_header,omitempty"`
+
+	// AllowedCIDRs lists the source networks the proxy connects from. Requests from any
+	// other address are rejected. Defaults to loopback only.
+	AllowedCIDRs []string `json:"allowed_cidrs,omitempty"`
+}
+
+// DefaultClientCertHeader is the default header for TrustedProxy.ClientCertHeader
+const DefaultClientCertHeader = "X-Client-Cert"
+
+var defaultTrustedProxyCIDRs = []string{"127.0.0.1/32", "::1/128"}
+
+// TrustedProxyEnabled reports whether the server reads client certificates from a proxy header
+func (c *Config) TrustedProxyEnabled() bool {
+	return c.TrustedProxy != nil && c.TrustedProxy.Enabled
+}
+
+// Header returns the configured client certificate header, or the default
+func (t *TrustedProxy) Header() string {
+	if t.ClientCertHeader == "" {
+		return DefaultClientCertHeader
+	}
+	return t.ClientCertHeader
+}
+
+// Networks parses AllowedCIDRs (or the loopback default)
+func (t *TrustedProxy) Networks() ([]*net.IPNet, error) {
+	cidrs := t.AllowedCIDRs
+	if len(cidrs) == 0 {
+		cidrs = defaultTrustedProxyCIDRs
+	}
+	networks := make([]*net.IPNet, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("trusted_proxy: invalid allowed_cidrs entry %q: %v", cidr, err)
+		}
+		networks = append(networks, network)
+	}
+	return networks, nil
+}
+
+// ServesTLS reports whether the telemetry server listens with TLS. Without trusted_proxy
+// it always does (mTLS). With trusted_proxy it does only when a server cert and key are set;
+// otherwise it serves plain HTTP for the proxy.
+func (c *Config) ServesTLS() bool {
+	if !c.TrustedProxyEnabled() {
+		return true
+	}
+	return c.TLS != nil && c.TLS.ServerCert != "" && c.TLS.ServerKey != ""
+}
+
+// ClientCAPool returns the pool used to verify vehicle client certificates: the default
+// prod (or eng) CA plus the optional tls.ca_file
+func (c *Config) ClientCAPool(logger *logrus.Logger) (*x509.CertPool, error) {
 	var caFileBytes []byte
 	var caEnv string
 	if c.UseDefaultEngCA {
@@ -326,7 +389,7 @@ func (c *Config) ExtractServiceTLSConfig(logger *logrus.Logger) (*tls.Config, er
 	if !ok {
 		return nil, fmt.Errorf("tls ca not properly loaded for %s environment", caEnv)
 	}
-	if c.TLS.CAFile != "" {
+	if c.TLS != nil && c.TLS.CAFile != "" {
 		customCaFileBytes, err := os.ReadFile(c.TLS.CAFile)
 		if err != nil {
 			return nil, err
@@ -336,6 +399,29 @@ func (c *Config) ExtractServiceTLSConfig(logger *logrus.Logger) (*tls.Config, er
 			return nil, fmt.Errorf("custom ca not properly loaded: %s", c.TLS.CAFile)
 		}
 		logger.ActivityLog("custom_ca_file_appened", logrus.LogInfo{"ca_file_path": c.TLS.CAFile})
+	}
+	return caCertPool, nil
+}
+
+// ExtractServiceTLSConfig return the TLS config needed for stating the mTLS Server.
+// With trusted_proxy enabled it returns nil when the server should serve plain HTTP, or a
+// config that only requests (never verifies) client certificates, so that a vehicle
+// connecting directly can be detected and rejected.
+func (c *Config) ExtractServiceTLSConfig(logger *logrus.Logger) (*tls.Config, error) {
+	if c.TrustedProxyEnabled() {
+		if !c.ServesTLS() {
+			return nil, nil
+		}
+		return &tls.Config{ClientAuth: tls.RequestClientCert}, nil
+	}
+
+	if c.TLS == nil {
+		return nil, errors.New("tls config is empty - telemetry server is mTLS only, make sure to provide certificates in the config")
+	}
+
+	caCertPool, err := c.ClientCAPool(logger)
+	if err != nil {
+		return nil, err
 	}
 
 	return &tls.Config{

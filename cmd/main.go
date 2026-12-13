@@ -76,7 +76,20 @@ func startServer(config *config.Config, airbrakeNotifier *gobrake.Notifier, logg
 		return err
 	}
 
-	err = server.ListenAndServeTLS(config.TLS.ServerCert, config.TLS.ServerKey)
+	if config.TrustedProxyEnabled() {
+		logger.ActivityLog("trusted_proxy_enabled", logrus.LogInfo{
+			"client_cert_header": config.TrustedProxy.Header(),
+			"allowed_cidrs":      config.TrustedProxy.AllowedCIDRs,
+			"serves_tls":         config.ServesTLS(),
+			"warning":            "vehicle identity is taken from a proxy header; make sure only the proxy can reach this server",
+		})
+	}
+
+	if config.ServesTLS() {
+		err = server.ListenAndServeTLS(config.TLS.ServerCert, config.TLS.ServerKey)
+	} else {
+		err = server.ListenAndServe()
+	}
 	for dispatcher, producer := range dispatchers {
 		logger.ActivityLog("attempting_to_close", logrus.LogInfo{"dispatcher": dispatcher})
 		// We don't care if this fails. If it does, we'll just continue on.
