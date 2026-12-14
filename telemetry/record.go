@@ -205,6 +205,9 @@ func (record *Record) applyRecordTransforms() error {
 	if err = record.applyProtoRecordTransforms(); err != nil {
 		return err
 	}
+	// Track camera obstruction alerts so the latest per-vehicle status stays
+	// queryable while the vehicle is parked (#609).
+	TrackCameraVisibility(record)
 	if !record.transmitDecodedRecords {
 		return nil
 	}
