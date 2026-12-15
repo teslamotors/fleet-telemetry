@@ -7,9 +7,11 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/teslamotors/fleet-telemetry/config"
-	logrus "github.com/teslamotors/fleet-telemetry/logger"
-	"github.com/teslamotors/fleet-telemetry/metrics"
+	"github.com/teslamotors/fleet-telemetry/metrics/adapter/prometheus"
 )
+
+// Socket metrics are registered once, regardless of which spec runs first.
+var testMetrics = prometheus.NewCollector()
 
 func TestConfigs(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -17,9 +19,5 @@ func TestConfigs(t *testing.T) {
 }
 
 func CreateTestConfig() *config.Config {
-	conf := &config.Config{}
-
-	logger, _ := logrus.NoOpLogger()
-	conf.MetricCollector = metrics.NewCollector(nil, logger)
-	return conf
+	return &config.Config{MetricCollector: testMetrics}
 }
