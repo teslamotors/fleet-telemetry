@@ -3,6 +3,7 @@ package mqtt_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	pahomqtt "github.com/eclipse/paho.mqtt.golang"
@@ -106,6 +107,7 @@ var (
 	connectionOpen  = true
 	clientOptions   *pahomqtt.ClientOptions
 	onPublish       func()
+	publishResult   func(string) error
 )
 
 func resetPublishedTopics() {
@@ -136,7 +138,12 @@ func mockPahoNewClient(opts *pahomqtt.ClientOptions) pahomqtt.Client {
 			return &MockToken{
 				WaitTimeoutFunc: func(_ time.Duration) bool { return true },
 				WaitFunc:        func() bool { return true },
-				ErrorFunc:       func() error { return nil },
+				ErrorFunc: func() error {
+					if publishResult != nil {
+						return publishResult(topic)
+					}
+					return nil
+				},
 			}
 		},
 	}
@@ -157,6 +164,7 @@ var _ = Describe("MQTTProducer", func() {
 		resetPublishedTopics()
 		connectionOpen = true
 		onPublish = nil
+		publishResult = nil
 		originalNewClient = mqtt.PahoNewClient
 		mqtt.PahoNewClient = mockPahoNewClient
 
@@ -631,6 +639,34 @@ var _ = Describe("MQTTProducer", func() {
 				producer.Produce(record)
 
 				Expect(ackChan).To(Receive(Equal(record)))
+			})
+
+			It("does not ack a record when only some fields publish successfully", func() {
+				const successfulTopic = "test/topic/TEST123/v/VehicleName"
+				const failedTopic = "test/topic/TEST123/v/Odometer"
+
+				var completedTopics []string
+				publishResult = func(topic string) error {
+					if topic == failedTopic {
+						return errors.New("publish failed")
+					}
+					completedTopics = append(completedTopics, topic)
+					return nil
+				}
+				payload := record.GetProtoMessage().(*protos.Payload)
+				payload.Data = append(payload.Data, &protos.Datum{
+					Key:   protos.Field_Odometer,
+					Value: &protos.Value{Value: &protos.Value_DoubleValue{DoubleValue: 12345}},
+				})
+				record = newTestRecord(serializer, "V", payload)
+
+				producer.Produce(record)
+
+				Expect(publishedTopics).To(HaveLen(2))
+				Expect(publishedTopics).To(HaveKey(failedTopic))
+				Expect(completedTopics).To(Equal([]string{successfulTopic}))
+				Expect(ackChan).NotTo(Receive())
+				Expect(loggerHook.LastEntry().Message).To(Equal("mqtt_publish_error"))
 			})
 
 			It("does not ack while the connection is not open", func() {
