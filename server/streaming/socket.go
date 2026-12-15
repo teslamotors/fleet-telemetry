@@ -202,15 +202,13 @@ func (sm *SocketManager) ProcessTelemetry(serializer *telemetry.BinarySerializer
 			return
 		}
 
-		// check rate limit
-		if ok, _ := rl.Try(); !ok {
-			if messagesRateLimited == 0 {
-				rateLimitStartTime = time.Now()
-			}
-			// client exceeded the rate limit
+		allowed, _ := rl.Try()
+		if !allowed && messagesRateLimited == 0 {
+			rateLimitStartTime = time.Now()
+		}
+		record, err := sm.parseAndTrackRecord(serializer, message)
+		if !allowed {
 			messagesRateLimited++
-			record, _ := telemetry.NewRecord(serializer, message, sm.UUID, sm.transmitDecodedRecords)
-			sm.trackSignalUsage(record)
 			metricsRegistry.rateLimitExceededCount.Inc(map[string]string{"device_id": sm.requestIdentity.DeviceID, "txtype": record.TxType})
 			if sm.config.RateLimit != nil && sm.config.RateLimit.Enabled {
 				continue
@@ -225,22 +223,38 @@ func (sm *SocketManager) ProcessTelemetry(serializer *telemetry.BinarySerializer
 			}
 			messagesRateLimited = 0
 		}
-		sm.ParseAndProcessRecord(serializer, message)
+		sm.handleParsedRecord(record, err)
 	}
 }
 
+func (sm *SocketManager) parseAndTrackRecord(serializer *telemetry.BinarySerializer, message []byte) (*telemetry.Record, error) {
+	record, err := telemetry.NewRecord(serializer, message, sm.UUID, sm.transmitDecodedRecords)
+	sm.trackSignalUsage(record)
+	return record, err
+}
+
 func (sm *SocketManager) trackSignalUsage(record *telemetry.Record) {
-	metricsRegistry.signalsCount.Add(int64(record.SignalsCount()), map[string]string{"record_type": record.TxType})
+	// Decoded signals are still available if the subsequent JSON encoding fails.
+	count := int64(record.SignalsCount())
+	if count == 0 {
+		return
+	}
+
+	metricsRegistry.signalsCount.Add(count, map[string]string{"record_type": record.TxType})
 	vin := record.Vin
 	if _, ok := sm.vinsSignalTracking[vin]; !ok {
 		return
 	}
-	metricsRegistry.vinSignalCount.Add(int64(record.SignalsCount()), map[string]string{"vin": vin, "record_type": record.TxType})
+	metricsRegistry.vinSignalCount.Add(count, map[string]string{"vin": vin, "record_type": record.TxType})
 }
 
 // ParseAndProcessRecord reads incoming client message and dispatches to relevant producer
 func (sm *SocketManager) ParseAndProcessRecord(serializer *telemetry.BinarySerializer, message []byte) {
-	record, err := telemetry.NewRecord(serializer, message, sm.UUID, sm.transmitDecodedRecords)
+	record, err := sm.parseAndTrackRecord(serializer, message)
+	sm.handleParsedRecord(record, err)
+}
+
+func (sm *SocketManager) handleParsedRecord(record *telemetry.Record, err error) {
 	logInfo := logrus.LogInfo{"txid": record.Txid, "record_type": record.TxType}
 
 	if err != nil {
