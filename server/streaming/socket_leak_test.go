@@ -86,3 +86,22 @@ func TestTryRespondToVehicle_DoesNotBlockOnFullBufferWithLiveWriter(t *testing.T
 		t.Fatal("tryRespondToVehicle blocked on full buffer with live writer")
 	}
 }
+
+func TestResponses_DoesNotEnqueueAfterWriterExits(t *testing.T) {
+	logger, _ := logrus.NoOpLogger()
+	reqID := &telemetry.RequestIdentity{DeviceID: "test-device", SenderID: "vehicle_device.test"}
+	sm := NewSocketManager(context.Background(), reqID, nil, &config.Config{}, logger)
+	close(sm.writerDone)
+
+	if sm.tryRespondToVehicle(&telemetry.Record{Txid: "late-tx", TxType: "test"}, nil) {
+		t.Fatal("expected response to be dropped after writer exited")
+	}
+	if len(sm.writeChan) != 0 {
+		t.Fatal("response was queued after writer exited")
+	}
+
+	sm.respondToVehicle(&telemetry.Record{Txid: "late-tx", TxType: "test"}, nil)
+	if len(sm.writeChan) != 0 {
+		t.Fatal("blocking response was queued after writer exited")
+	}
+}

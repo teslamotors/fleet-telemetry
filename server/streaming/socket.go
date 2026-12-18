@@ -309,6 +309,14 @@ func (sm *SocketManager) respondToVehicle(record *telemetry.Record, err error) {
 	}
 
 	sm.logger.Log(logrus.DEBUG, "message_respond", logInfo)
+	// A closed writerDone and a writable buffer can both be ready in a select.
+	// Prefer dropping the response when the writer has already exited.
+	select {
+	case <-sm.writerDone:
+		sm.logger.Log(logrus.DEBUG, "writer_done_dropped_response", logInfo)
+		return
+	default:
+	}
 	select {
 	case sm.writeChan <- SocketMessage{sm.MsgType, record.Txid, response}:
 	case <-sm.writerDone:
@@ -333,6 +341,12 @@ func (sm *SocketManager) tryRespondToVehicle(record *telemetry.Record, err error
 	}
 
 	sm.logger.Log(logrus.DEBUG, "message_respond", logInfo)
+	select {
+	case <-sm.writerDone:
+		sm.logger.Log(logrus.DEBUG, "writer_done_dropped_response", logInfo)
+		return false
+	default:
+	}
 	select {
 	case sm.writeChan <- SocketMessage{sm.MsgType, record.Txid, response}:
 		return true
