@@ -110,7 +110,10 @@ var _ = Describe("Socket test", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			sm.ParseAndProcessRecord(serializer, recordMsg)
-			Expect(hook.Entries).To(HaveLen(0))
+			// The sender check is skipped for a configured topic, which is the point
+			// of this test. The record still goes nowhere, and that is now logged.
+			Expect(hook.Entries).To(HaveLen(1))
+			Expect(hook.Entries[0].Message).To(Equal("no_dispatcher_configured"))
 		})
 
 		It("topic is not verified, but sender matches", func() {
@@ -125,7 +128,9 @@ var _ = Describe("Socket test", func() {
 
 			streamMessage, err := messages.StreamAckMessageFromBytes(msg.Msg)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(hook.Entries).To(HaveLen(0))
+			// An unconfigured topic is acked and dropped; that drop is logged.
+			Expect(hook.Entries).To(HaveLen(1))
+			Expect(hook.Entries[0].Message).To(Equal("no_dispatcher_configured"))
 
 			Expect(string(streamMessage.MessageTopic)).To(Equal("canlogs"))
 		})

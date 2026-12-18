@@ -64,6 +64,7 @@ type Metrics struct {
 	unauthorizedSenderCount      adapter.Counter
 	unknownMessageTypeErrorCount adapter.Counter
 	dispatchCount                adapter.Counter
+	unroutedRecordCount          adapter.Counter
 	unexpectedRecordErrorCount   adapter.Counter
 	socketErrorCount             adapter.Counter
 	recordSizeBytesTotal         adapter.Counter
@@ -286,6 +287,19 @@ func (sm *SocketManager) reliableAck(record *telemetry.Record) bool {
 }
 
 func (sm *SocketManager) processRecord(record *telemetry.Record) {
+	// A record whose topic has no configured producer is acked to the vehicle and
+	// then goes nowhere. Say so loudly instead of counting it as dispatched: the
+	// vehicle will not resend it, so this is where the data is lost.
+	if record.Serializer != nil && record.TxType != "" && len(record.Serializer.DispatchRules[record.TxType]) == 0 {
+		sm.logger.ErrorLog("no_dispatcher_configured", nil, logrus.LogInfo{
+			"txid":        record.Txid,
+			"record_type": record.TxType,
+			"vin":         record.Vin,
+		})
+		metricsRegistry.unroutedRecordCount.Inc(map[string]string{"record_type": record.TxType})
+		return
+	}
+
 	record.Dispatch()
 	metricsRegistry.dispatchCount.Inc(map[string]string{"record_type": record.TxType})
 }
@@ -378,6 +392,12 @@ func registerMetrics(metricsCollector metrics.MetricCollector) {
 	metricsRegistry.dispatchCount = metricsCollector.RegisterCounter(adapter.CollectorOptions{
 		Name:   "dispatch_total",
 		Help:   "The number of records dispatched.",
+		Labels: []string{"record_type"},
+	})
+
+	metricsRegistry.unroutedRecordCount = metricsCollector.RegisterCounter(adapter.CollectorOptions{
+		Name:   "unrouted_record_total",
+		Help:   "The number of records received for a topic with no configured dispatcher.",
 		Labels: []string{"record_type"},
 	})
 
