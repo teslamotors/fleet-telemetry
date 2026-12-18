@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	"github.com/sirupsen/logrus/hooks/test"
 
@@ -60,12 +61,28 @@ func loadApplicationConfig(configFilePath string) (*Config, error) {
 		return nil, err
 	}
 
+	config.configureRateLimit()
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
 	config.MetricCollector = metrics.NewCollector(config.Monitoring, logger)
 	config.AckChan = make(chan *telemetry.Record)
 	return config, err
+}
+
+// configureRateLimit derives the window the telemetry server enforces from the
+// documented message_interval_time field, which is expressed in seconds. Without this
+// the limiter in server/streaming/socket.go is built with a zero interval and accepts
+// every message, so an enabled rate limit never throttles anything.
+func (c *Config) configureRateLimit() {
+	if c.RateLimit == nil {
+		return
+	}
+	interval := time.Duration(c.RateLimit.MessageInterval) * time.Second
+	if interval <= 0 {
+		interval = defaultRateLimitInterval
+	}
+	c.RateLimit.MessageIntervalTimeSecond = interval
 }
 
 func validateConfig(config *Config) error {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"time"
 
 	confluent "github.com/confluentinc/confluent-kafka-go/v2/kafka"
 
@@ -22,7 +23,7 @@ var _ = Describe("Test application config initialization", func() {
 			StatusPort:         8080,
 			Namespace:          "tesla_telemetry",
 			TLS:                &TLS{CAFile: "tesla.ca", ServerCert: "your_own_cert.crt", ServerKey: "your_own_key.key"},
-			RateLimit:          &RateLimit{Enabled: true, MessageLimit: 1000, MessageInterval: 30},
+			RateLimit:          &RateLimit{Enabled: true, MessageLimit: 1000, MessageInterval: 30, MessageIntervalTimeSecond: 30 * time.Second},
 			ReliableAckSources: map[string]telemetry.Dispatcher{"V": telemetry.Kafka},
 			Kafka: &confluent.ConfigMap{
 				"bootstrap.servers":            "some.broker1:9093,some.broker1:9093",

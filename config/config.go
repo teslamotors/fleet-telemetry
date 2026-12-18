@@ -36,6 +36,10 @@ import (
 
 const (
 	airbrakeProjectKeyEnv = "AIRBRAKE_PROJECT_KEY"
+
+	// defaultRateLimitInterval is the rate limit window used when rate limiting is
+	// enabled without a usable message_interval_time.
+	defaultRateLimitInterval = 60 * time.Second
 )
 
 // Config object for server
@@ -133,10 +137,11 @@ type RateLimit struct {
 	// MessageLimit is a rate limiting of the number of messages per client
 	MessageLimit int `json:"message_limit,omitempty"`
 
-	// MessageInterval is the rate limit time interval
+	// MessageInterval is the rate limit time interval in seconds
 	MessageInterval int `json:"message_interval_time,omitempty"`
 
-	// MessageIntervalTimeSecond is the rate limit time interval as a duration in second
+	// MessageIntervalTimeSecond is derived from MessageInterval when the configuration
+	// is loaded and is the window the telemetry server enforces.
 	MessageIntervalTimeSecond time.Duration
 }
 
