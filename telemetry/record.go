@@ -27,7 +27,7 @@ var (
 		UseEnumNumbers:  false,
 		EmitUnpopulated: true,
 		Indent:          ""}
-	scientificNotationFloatRegex = regexp.MustCompile(`^[+-]?(\d*\.\d+|\d+\.\d*)([eE][+-]?\d+)$`)
+	scientificNotationFloatRegex = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\d*\.\d+)([eE][+-]?\d+)$`)
 )
 
 // Record is a structs that represents the telemetry records vehicles send to the backend
