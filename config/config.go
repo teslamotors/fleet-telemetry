@@ -466,7 +466,11 @@ func (c *Config) ConfigureProducers(airbrakeHandler *airbrake.Handler, logger *l
 			if dispatchRule == telemetry.Pubsub {
 				pubsubTxTypes = append(pubsubTxTypes, recordName)
 			}
-			dispatchFuncs = append(dispatchFuncs, producers[dispatchRule])
+			producer, ok := producers[dispatchRule]
+			if !ok {
+				return nil, nil, fmt.Errorf("unknown_dispatch_rule record: %v, dispatchRule:%v, valid dispatchRules:%v", recordName, dispatchRule, knownDispatchers)
+			}
+			dispatchFuncs = append(dispatchFuncs, producer)
 		}
 		dispatchProducerRules[recordName] = dispatchFuncs
 
@@ -519,6 +523,17 @@ func (c *Config) configureReliableAckSources() (map[telemetry.Dispatcher]map[str
 		}
 	}
 	return reliableAckSources, nil
+}
+
+// knownDispatchers lists every dispatcher a records entry may reference.
+var knownDispatchers = []telemetry.Dispatcher{
+	telemetry.Logger,
+	telemetry.Kafka,
+	telemetry.Pubsub,
+	telemetry.Kinesis,
+	telemetry.ZMQ,
+	telemetry.MQTT,
+	telemetry.Redis,
 }
 
 // parseValidDispatchers removes no-op dispatcher from the input i.e. Logger
