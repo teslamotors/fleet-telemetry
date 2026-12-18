@@ -184,6 +184,8 @@ var _ = Describe("Socket handler test", func() {
 		},
 		Entry("scientific notation is reported as regular float", "1.1920928955078125e-05", "0.00001"),
 		Entry("scientific notation close to zero turns to zero", "1.23e-9", "0.00000"),
+		Entry("scientific notation without a decimal point", "1e-3", "0.00100"),
+		Entry("scientific notation with integer mantissa and positive exponent", "2E2", "200.00000"),
 		Entry("long floats are not modified", "0.00000012", "0.00000012"),
 		Entry("regular floats are not modified", "0.03", "0.03"),
 		Entry("integers are not modified", "3", "3"),
