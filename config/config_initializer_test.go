@@ -2,6 +2,9 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
+	"testing"
 
 	confluent "github.com/confluentinc/confluent-kafka-go/v2/kafka"
 
@@ -90,4 +93,20 @@ func loadTestApplicationConfig(configStr string) (*Config, error) {
 	Expect(appConfig.Close()).To(BeNil())
 
 	return loadApplicationConfig(appConfig.Name())
+}
+
+func TestLoadApplicationConfigRejectsTrailingDocument(t *testing.T) {
+	first := `{"host":"localhost","port":4443,"records":{"V":["kafka"]},"kafka":{}}`
+	second := `{"host":"ignored.example","port":9999}`
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(first+"\n"+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := loadApplicationConfig(path)
+	if err == nil {
+		t.Fatalf("config file with two JSON documents was accepted (host=%q port=%d)", config.Host, config.Port)
+	}
+	if !strings.Contains(err.Error(), "more than one JSON document") {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }

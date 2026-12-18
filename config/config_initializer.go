@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 
@@ -49,9 +50,16 @@ func loadApplicationConfig(configFilePath string) (*Config, error) {
 	config := &Config{
 		LoggerConfig: &simple.Config{},
 	}
-	err = json.NewDecoder(configFile).Decode(&config)
+	decoder := json.NewDecoder(configFile)
+	err = decoder.Decode(&config)
 	if err != nil {
 		return nil, err
+	}
+	// Decoding stops at the end of the first JSON document, so anything after it
+	// was silently ignored. A file with a second document (an appended block, a
+	// bad merge) must not start up with only half of its settings applied.
+	if err = decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("config file %s contains more than one JSON document", configFilePath)
 	}
 
 	log, _ := test.NewNullLogger()
