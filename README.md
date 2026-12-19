@@ -89,7 +89,10 @@ For ease of installation and operation, run Fleet Telemetry on Kubernetes or a s
     "subscriber_set_prefix": string - optional; names the per-VIN subscriber sorted set. When empty, the sorted set is not consulted,
     "publish_vin_topics": bool - additionally publish each record to the VIN channel namespace_topic_{vin},
     "tls": { "ca_file": string, "server_cert": string, "server_key": string }, // optional
-    "pool": { "pool_size": int, "min_idle_conns": int, "conn_max_lifetime": int } // optional
+    "publish_timeout": int - optional; seconds, or a duration string such as "5s",
+    "pool": { "pool_size": int, "min_idle_conns": int, "conn_max_lifetime": int,
+              "read_timeout": int, "write_timeout": int, "pool_timeout": int,
+              "conn_max_idle_time": int } // optional; seconds, or duration strings
   },
   "rate_limit": {
     "enabled": bool,
