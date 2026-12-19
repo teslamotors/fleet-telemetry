@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"crypto/tls"
 	"crypto/x509"
 	_ "embed" //Used for default CAs
@@ -156,6 +157,49 @@ type Kinesis struct {
 }
 
 // Redis is a configuration for the Redis pub/sub producer.
+// Duration is a time.Duration that reads a JSON number as seconds and a JSON
+// string as a Go duration such as "5s" or "300ms".
+//
+// The Redis timeouts were plain time.Duration fields, and encoding/json reads a
+// bare number into one of those as nanoseconds, so "publish_timeout": 5 meant 5ns
+// and every publish failed with a deadline error. The README describes these as
+// integers, which are seconds.
+type Duration time.Duration
+
+func (d *Duration) UnmarshalJSON(data []byte) error {
+	text := strings.TrimSpace(string(data))
+	if text == "" || text == "null" {
+		return nil
+	}
+	if text[0] == '"' {
+		var value string
+		if err := json.Unmarshal(data, &value); err != nil {
+			return err
+		}
+		parsed, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("invalid duration %q: %w", value, err)
+		}
+		*d = Duration(parsed)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return err
+	}
+	seconds, err := number.Float64()
+	if err != nil {
+		return err
+	}
+	*d = Duration(seconds * float64(time.Second))
+	return nil
+}
+
+// Duration returns the value as a time.Duration.
+func (d Duration) Duration() time.Duration {
+	return time.Duration(d)
+}
+
 type Redis struct {
 	Addrs                 []string      `json:"addrs"`
 	Username              string        `json:"username,omitempty"`
@@ -164,7 +208,7 @@ type Redis struct {
 	TLS                   *TLS          `json:"tls,omitempty"`
 	OverrideTLSServerName bool          `json:"override_tls_server_name,omitempty"`
 	Pool                  *RedisPool    `json:"pool,omitempty"`
-	PublishTimeout        time.Duration `json:"publish_timeout,omitempty"`
+	PublishTimeout        Duration `json:"publish_timeout,omitempty"`
 	ClusterMode           bool          `json:"cluster_mode,omitempty"`
 
 	// PublishVINTopics, when true, always publishes on the VIN set-key
@@ -183,11 +227,11 @@ type RedisPool struct {
 	MinIdleConns    int           `json:"min_idle_conns,omitempty"`
 	MaxIdleConns    int           `json:"max_idle_conns,omitempty"`
 	MaxActiveConns  int           `json:"max_active_conns,omitempty"`
-	ReadTimeout     time.Duration `json:"read_timeout,omitempty"`
-	WriteTimeout    time.Duration `json:"write_timeout,omitempty"`
-	PoolTimeout     time.Duration `json:"pool_timeout,omitempty"`
-	ConnMaxIdleTime time.Duration `json:"conn_max_idle_time,omitempty"`
-	ConnMaxLifetime time.Duration `json:"conn_max_lifetime,omitempty"`
+	ReadTimeout     Duration `json:"read_timeout,omitempty"`
+	WriteTimeout    Duration `json:"write_timeout,omitempty"`
+	PoolTimeout     Duration `json:"pool_timeout,omitempty"`
+	ConnMaxIdleTime Duration `json:"conn_max_idle_time,omitempty"`
+	ConnMaxLifetime Duration `json:"conn_max_lifetime,omitempty"`
 }
 
 func (r *Redis) options() (*goredis.UniversalOptions, error) {
@@ -218,11 +262,11 @@ func (r *Redis) options() (*goredis.UniversalOptions, error) {
 		options.MinIdleConns = r.Pool.MinIdleConns
 		options.MaxIdleConns = r.Pool.MaxIdleConns
 		options.MaxActiveConns = r.Pool.MaxActiveConns
-		options.PoolTimeout = r.Pool.PoolTimeout
-		options.ReadTimeout = r.Pool.ReadTimeout
-		options.WriteTimeout = r.Pool.WriteTimeout
-		options.ConnMaxIdleTime = r.Pool.ConnMaxIdleTime
-		options.ConnMaxLifetime = r.Pool.ConnMaxLifetime
+		options.PoolTimeout = r.Pool.PoolTimeout.Duration()
+		options.ReadTimeout = r.Pool.ReadTimeout.Duration()
+		options.WriteTimeout = r.Pool.WriteTimeout.Duration()
+		options.ConnMaxIdleTime = r.Pool.ConnMaxIdleTime.Duration()
+		options.ConnMaxLifetime = r.Pool.ConnMaxLifetime.Duration()
 	}
 	return options, nil
 }
@@ -452,7 +496,7 @@ func (c *Config) ConfigureProducers(airbrakeHandler *airbrake.Handler, logger *l
 		if err != nil {
 			return nil, nil, err
 		}
-		redisProducer, err := redisdatastore.NewProducer(options, c.Redis.PublishTimeout, c.Redis.PublishVINTopics, c.Redis.SubscriberSetPrefix, c.Namespace, c.prometheusEnabled(), c.MetricCollector, airbrakeHandler, c.AckChan, reliableAckSources[telemetry.Redis], logger)
+		redisProducer, err := redisdatastore.NewProducer(options, c.Redis.PublishTimeout.Duration(), c.Redis.PublishVINTopics, c.Redis.SubscriberSetPrefix, c.Namespace, c.prometheusEnabled(), c.MetricCollector, airbrakeHandler, c.AckChan, reliableAckSources[telemetry.Redis], logger)
 		if err != nil {
 			return nil, nil, err
 		}
