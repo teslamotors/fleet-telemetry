@@ -25,6 +25,10 @@ type Producer struct {
 	deliveryChan       chan kafka.Event
 	ackChan            chan (*telemetry.Record)
 	reliableAckTxTypes map[string]interface{}
+
+	// done is closed by Close so the goroutines started in NewProducer exit.
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 // Metrics stores metrics reported from this package
@@ -62,6 +66,7 @@ func NewProducer(config *kafka.ConfigMap, namespace string, prometheusEnabled bo
 		deliveryChan:       make(chan kafka.Event),
 		ackChan:            ackChan,
 		reliableAckTxTypes: reliableAckTxTypes,
+		done:               make(chan struct{}),
 	}
 
 	go producer.handleProducerEvents()
@@ -111,32 +116,53 @@ func headersFromRecord(record *telemetry.Record) (headers []kafka.Header) {
 }
 
 func (p *Producer) handleProducerEvents() {
-	for e := range p.deliveryChan {
-		switch ev := e.(type) {
-		case kafka.Error:
-			p.logError(fmt.Errorf("producer_error %v", ev))
-		case *kafka.Message:
-			if ev.TopicPartition.Error != nil {
-				p.logError(fmt.Errorf("topic_partition_error %v", ev))
-				continue
+	for {
+		select {
+		case <-p.done:
+			// Drain what the final flush produced so reliable acks are not lost.
+			for {
+				select {
+				case e := <-p.deliveryChan:
+					p.handleProducerEvent(e)
+				default:
+					return
+				}
 			}
-			entry, ok := ev.Opaque.(*telemetry.Record)
-			if !ok {
-				p.logError(fmt.Errorf("opaque_record_missing %v", ev))
-				continue
-			}
-			p.ProcessReliableAck(entry)
-			metricsRegistry.producerAckCount.Inc(map[string]string{"record_type": entry.TxType})
-			metricsRegistry.bytesAckTotal.Add(int64(entry.Length()), map[string]string{"record_type": entry.TxType})
-		default:
-			p.logger.ActivityLog("kafka_event_ignored", logrus.LogInfo{"event": ev.String()})
+		case e := <-p.deliveryChan:
+			p.handleProducerEvent(e)
 		}
 	}
 }
 
-// Close the producer
+func (p *Producer) handleProducerEvent(e kafka.Event) {
+	switch ev := e.(type) {
+	case kafka.Error:
+		p.logError(fmt.Errorf("producer_error %v", ev))
+	case *kafka.Message:
+		if ev.TopicPartition.Error != nil {
+			p.logError(fmt.Errorf("topic_partition_error %v", ev))
+			return
+		}
+		entry, ok := ev.Opaque.(*telemetry.Record)
+		if !ok {
+			p.logError(fmt.Errorf("opaque_record_missing %v", ev))
+			return
+		}
+		p.ProcessReliableAck(entry)
+		metricsRegistry.producerAckCount.Inc(map[string]string{"record_type": entry.TxType})
+		metricsRegistry.bytesAckTotal.Add(int64(entry.Length()), map[string]string{"record_type": entry.TxType})
+	default:
+		p.logger.ActivityLog("kafka_event_ignored", logrus.LogInfo{"event": ev.String()})
+	}
+}
+
+// Close the producer. It flushes pending messages and stops the goroutines
+// started in NewProducer, so calling it twice is safe and leaks nothing.
 func (p *Producer) Close() error {
-	p.kafkaProducer.Close()
+	p.closeOnce.Do(func() {
+		p.kafkaProducer.Close()
+		close(p.done)
+	})
 	return nil
 }
 
@@ -157,12 +183,18 @@ func (p *Producer) logError(err error) {
 func (p *Producer) reportProducerMetrics() {
 	interval := 5 * time.Second
 	t := time.NewTicker(interval)
-	for range t.C {
-		total := p.kafkaProducer.Len()
-		eventsCount := len(p.kafkaProducer.Events())
-		metricsRegistry.producerQueueSize.Set(int64(total), map[string]string{"type": "total"})
-		metricsRegistry.producerQueueSize.Set(int64(eventsCount), map[string]string{"type": "events"})
-		metricsRegistry.producerQueueSize.Set(int64(total-eventsCount), map[string]string{"type": "buffer"})
+	defer t.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-t.C:
+			total := p.kafkaProducer.Len()
+			eventsCount := len(p.kafkaProducer.Events())
+			metricsRegistry.producerQueueSize.Set(int64(total), map[string]string{"type": "total"})
+			metricsRegistry.producerQueueSize.Set(int64(eventsCount), map[string]string{"type": "events"})
+			metricsRegistry.producerQueueSize.Set(int64(total-eventsCount), map[string]string{"type": "buffer"})
+		}
 	}
 }
 
