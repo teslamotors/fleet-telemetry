@@ -157,6 +157,27 @@ var _ = Describe("RedisProducer", func() {
 			Expect(vinMsg.Channel).To(Equal(vinTopic))
 		})
 
+		It("publishes once when the VIN topic is also a live subscriber", func() {
+			register(vinTopic, future())
+			register("channel_a", future())
+			messages := subscribe(vinTopic, "channel_a")
+			producer := newProducer(true, setPrefix, nil, nil)
+			DeferCleanup(producer.Close)
+
+			producer.Produce(record())
+			// A marker on the same subscription bounds the check without waiting for silence.
+			Expect(client.Publish(context.Background(), vinTopic, "done").Err()).To(Succeed())
+
+			var first, second, marker *goredis.Message
+			Eventually(messages, 2*time.Second).Should(Receive(&first))
+			Eventually(messages, 2*time.Second).Should(Receive(&second))
+			Eventually(messages, 2*time.Second).Should(Receive(&marker))
+			Expect([]string{first.Channel, second.Channel}).To(ConsistOf(vinTopic, "channel_a"))
+			Expect(first.Payload).To(Equal("payload-bytes"))
+			Expect(second.Payload).To(Equal("payload-bytes"))
+			Expect(marker.Payload).To(Equal("done"))
+		})
+
 		It("publishes nothing when the set is empty and PublishVINTopics is disabled", func() {
 			messages := subscribe(vinSetKey)
 

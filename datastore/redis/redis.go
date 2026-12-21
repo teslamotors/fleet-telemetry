@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -150,7 +151,11 @@ func (p *Producer) channelsForRecord(entry *telemetry.Record) ([]string, error) 
 	}
 
 	if p.publishVINTopics {
-		channels = append(channels, p.vinChannel(entry))
+		// The VIN topic may already be a live member of the subscriber set.
+		topic := p.vinChannel(entry)
+		if !slices.Contains(channels, topic) {
+			channels = append(channels, topic)
+		}
 	}
 
 	return channels, nil
