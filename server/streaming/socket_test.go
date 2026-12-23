@@ -84,6 +84,8 @@ var _ = Describe("Socket test", func() {
 			Expect(envelope.MessageType()).To(Equal(tesla.MessageFlatbuffersStreamAck))
 			lastLogEntry := hook.LastEntry()
 			Expect(lastLogEntry.Message).To(ContainSubstring("unknown_message_type_error"))
+			Expect(lastLogEntry.Data["msg_type"]).To(Equal("0"))
+			Expect(sm.RecordsStats).To(BeEmpty())
 		})
 
 		It("returns error for unknown topic and unmatched sender", func() {
@@ -128,6 +130,21 @@ var _ = Describe("Socket test", func() {
 			Expect(hook.Entries).To(HaveLen(0))
 
 			Expect(string(streamMessage.MessageTopic)).To(Equal("canlogs"))
+			Expect(sm.RecordsStats).NotTo(HaveKey("canlogs"))
+			Expect(sm.RecordsStats).To(HaveKeyWithValue("unknown", len("data")))
+		})
+
+		It("maps arbitrary unconfigured topic with control characters to unknown in stats", func() {
+			rawTopic := "x\nfake.metric:1|c\ny"
+			record := messages.StreamMessage{TXID: []byte("1234"), SenderID: []byte("vehicle_device.42"), MessageTopic: []byte(rawTopic), Payload: []byte("data")}
+			recordMsg, err := record.ToBytes()
+			Expect(err).NotTo(HaveOccurred())
+
+			sm.ParseAndProcessRecord(serializer, recordMsg)
+
+			_ = sm.ListenToWriteChannel()
+			Expect(sm.RecordsStats).NotTo(HaveKey(rawTopic))
+			Expect(sm.RecordsStats).To(HaveKeyWithValue("unknown", len("data")))
 		})
 
 		It("empty network interface", func() {

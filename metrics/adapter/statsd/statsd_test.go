@@ -1,9 +1,12 @@
 package statsd_test
 
 import (
+	"net"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	logrus "github.com/teslamotors/fleet-telemetry/logger"
 	"github.com/teslamotors/fleet-telemetry/metrics"
@@ -102,6 +105,36 @@ var _ = Describe("Statsd Metric Adapter", Ordered, func() {
 	Context("Shutdown", func() {
 		It("shuts down", func() {
 			metricCollector.Shutdown()
+		})
+	})
+
+	Context("tag sanitization", func() {
+		It("strips newlines and statsd delimiters and omits empty tags", func() {
+			pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+			Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = pc.Close() }()
+
+			logger, _ := logrus.NoOpLogger()
+			collector := statsd.NewCollector(pc.LocalAddr().String(), "ft.", logger, 20*time.Millisecond)
+			defer collector.Shutdown()
+			counter := collector.RegisterCounter(adapter.CollectorOptions{
+				Name:   "record_total",
+				Help:   "help text",
+				Labels: []string{"record_type"},
+			})
+
+			counter.Inc(map[string]string{"record_type": "x\nfake.metric:1|c\ny,k=v z"})
+
+			Expect(pc.SetReadDeadline(time.Now().Add(2 * time.Second))).To(Succeed())
+			buf := make([]byte, 4096)
+			n, _, err := pc.ReadFrom(buf)
+			Expect(err).NotTo(HaveOccurred())
+
+			payload := strings.TrimRight(string(buf[:n]), "\n")
+			lines := strings.Split(payload, "\n")
+			Expect(lines).To(HaveLen(1))
+			Expect(lines[0]).NotTo(ContainSubstring(",=,"))
+			Expect(lines[0]).To(Equal("ft.record_total,record_type=x_fake.metric_1_c_y_k_v_z:1|c"))
 		})
 	})
 })

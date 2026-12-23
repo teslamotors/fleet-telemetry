@@ -217,6 +217,9 @@ func (s *Server) promoteToWebsocket(w http.ResponseWriter, r *http.Request) *web
 		return nil
 	}
 
+	// Cap the wire read at 2x SizeLimit so messages slightly over SizeLimit still receive an
+	// ErrMessageTooBig error reply while much larger payloads are dropped before buffering.
+	ws.SetReadLimit(2 * telemetry.SizeLimit)
 	return ws
 }
 
