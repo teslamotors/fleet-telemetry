@@ -193,4 +193,96 @@ var _ = Describe("Socket handler test", func() {
 		Eventually(spy.captured).Should(Receive(&record))
 		Expect(record.Vin).To(Equal("device-1"))
 	})
+
+	It("ServeBinaryWs returns error reply for messages between SizeLimit and 2*SizeLimit", func() {
+		logger, _ := logrus.NoOpLogger()
+		conf := &config.Config{
+			RateLimit: &config.RateLimit{
+				MessageLimit:              10,
+				MessageIntervalTimeSecond: 1 * time.Second,
+			},
+			MetricCollector: noop.NewCollector(),
+		}
+
+		registry := streaming.NewSocketRegistry()
+		producerRules = make(map[string][]telemetry.Producer)
+		_, s, err := streaming.InitServer(conf, airbrake.NewAirbrakeHandler(nil), producerRules, logger, registry)
+		Expect(err).NotTo(HaveOccurred())
+
+		cert := makeCert("device-1", "TeslaMotors")
+		tlsState := &tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{cert},
+			VerifiedChains:   [][]*x509.Certificate{{cert}},
+		}
+		srv := httptest.NewServer(withTLSState(http.HandlerFunc(s.ServeBinaryWs(conf)), tlsState))
+		defer srv.Close()
+		u, _ := url.Parse(srv.URL)
+		u.Scheme = "ws"
+
+		dialer := &websocket.Dialer{HandshakeTimeout: 1 * time.Second}
+		conn, _, err := dialer.Dial(u.String(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = conn.Close() }()
+
+		slightlyOversized := make([]byte, telemetry.SizeLimit+1)
+		err = conn.WriteMessage(websocket.BinaryMessage, slightlyOversized)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(conn.SetReadDeadline(time.Now().Add(2 * time.Second))).To(Succeed())
+		msgType, reply, err := conn.ReadMessage()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(msgType).To(Equal(websocket.BinaryMessage))
+		strMsg, err := messages.StreamMessageFromBytes(reply)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(strMsg.Payload)).To(Equal("incorrect message format"))
+	})
+
+	It("ServeBinaryWs closes connection with CloseMessageTooBig when message exceeds 2*SizeLimit", func() {
+		logger, hook := logrus.NoOpLogger()
+		conf := &config.Config{
+			RateLimit: &config.RateLimit{
+				MessageLimit:              10,
+				MessageIntervalTimeSecond: 1 * time.Second,
+			},
+			MetricCollector: noop.NewCollector(),
+		}
+
+		registry := streaming.NewSocketRegistry()
+		producerRules = make(map[string][]telemetry.Producer)
+		_, s, err := streaming.InitServer(conf, airbrake.NewAirbrakeHandler(nil), producerRules, logger, registry)
+		Expect(err).NotTo(HaveOccurred())
+
+		cert := makeCert("device-1", "TeslaMotors")
+		tlsState := &tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{cert},
+			VerifiedChains:   [][]*x509.Certificate{{cert}},
+		}
+		srv := httptest.NewServer(withTLSState(http.HandlerFunc(s.ServeBinaryWs(conf)), tlsState))
+		defer srv.Close()
+		u, _ := url.Parse(srv.URL)
+		u.Scheme = "ws"
+
+		dialer := &websocket.Dialer{HandshakeTimeout: 1 * time.Second}
+		conn, _, err := dialer.Dial(u.String(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = conn.Close() }()
+
+		oversized := make([]byte, 2*telemetry.SizeLimit+1)
+		err = conn.WriteMessage(websocket.BinaryMessage, oversized)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(conn.SetReadDeadline(time.Now().Add(2 * time.Second))).To(Succeed())
+		_, _, err = conn.ReadMessage()
+		Expect(err).To(HaveOccurred())
+		Expect(websocket.IsCloseError(err, websocket.CloseMessageTooBig)).To(BeTrue())
+
+		Eventually(func() bool {
+			for _, entry := range hook.AllEntries() {
+				if entry.Message == "record_too_big" {
+					return true
+				}
+			}
+			return false
+		}).Within(2 * time.Second).Should(BeTrue())
+	})
 })

@@ -31,6 +31,8 @@ const ReadWriteExitDeadline = 50 * time.Millisecond
 // WriteLoopDeadline is the read/write deadline in the main loop
 const WriteLoopDeadline = 10 * time.Second
 
+const unknownRecordType = "unknown"
+
 // SocketManager is a struct responsible for managing the socket connection with the clients
 type SocketManager struct {
 	Ws           *websocket.Conn
@@ -198,7 +200,14 @@ func (sm *SocketManager) ProcessTelemetry(serializer *telemetry.BinarySerializer
 	// infinite loop until the client disconnects (keep accepting new messages)
 	for {
 		msgType, message, err := sm.Ws.ReadMessage()
-		if err != nil || msgType != sm.MsgType {
+		if err != nil {
+			if errors.Is(err, websocket.ErrReadLimit) {
+				sm.logger.ErrorLog("record_too_big", err, logrus.LogInfo{"device_id": sm.requestIdentity.DeviceID})
+				metricsRegistry.recordTooBigCount.Inc(map[string]string{})
+			}
+			return
+		}
+		if msgType != sm.MsgType {
 			return
 		}
 
@@ -209,9 +218,13 @@ func (sm *SocketManager) ProcessTelemetry(serializer *telemetry.BinarySerializer
 			}
 			// client exceeded the rate limit
 			messagesRateLimited++
-			record, _ := telemetry.NewRecord(serializer, message, sm.UUID, sm.transmitDecodedRecords)
-			sm.trackSignalUsage(record)
-			metricsRegistry.rateLimitExceededCount.Inc(map[string]string{"device_id": sm.requestIdentity.DeviceID, "txtype": record.TxType})
+			record, err := telemetry.NewRecord(serializer, message, sm.UUID, sm.transmitDecodedRecords)
+			labelType := unknownRecordType
+			if err == nil {
+				labelType = metricRecordType(serializer, record.TxType)
+				sm.trackSignalUsage(record, labelType)
+			}
+			metricsRegistry.rateLimitExceededCount.Inc(map[string]string{"device_id": sm.requestIdentity.DeviceID, "txtype": labelType})
 			if sm.config.RateLimit != nil && sm.config.RateLimit.Enabled {
 				continue
 			}
@@ -229,13 +242,28 @@ func (sm *SocketManager) ProcessTelemetry(serializer *telemetry.BinarySerializer
 	}
 }
 
-func (sm *SocketManager) trackSignalUsage(record *telemetry.Record) {
-	metricsRegistry.signalsCount.Add(int64(record.SignalsCount()), map[string]string{"record_type": record.TxType})
+func metricRecordType(serializer *telemetry.BinarySerializer, txType string) string {
+	switch txType {
+	case "V", "alerts", "errors", "connectivity":
+		return txType
+	case "":
+		return unknownRecordType
+	}
+	if serializer != nil {
+		if _, ok := serializer.DispatchRules[txType]; ok {
+			return txType
+		}
+	}
+	return unknownRecordType
+}
+
+func (sm *SocketManager) trackSignalUsage(record *telemetry.Record, recordType string) {
+	metricsRegistry.signalsCount.Add(int64(record.SignalsCount()), map[string]string{"record_type": recordType})
 	vin := record.Vin
 	if _, ok := sm.vinsSignalTracking[vin]; !ok {
 		return
 	}
-	metricsRegistry.vinSignalCount.Add(int64(record.SignalsCount()), map[string]string{"vin": vin, "record_type": record.TxType})
+	metricsRegistry.vinSignalCount.Add(int64(record.SignalsCount()), map[string]string{"vin": vin, "record_type": recordType})
 }
 
 // ParseAndProcessRecord reads incoming client message and dispatches to relevant producer
@@ -259,20 +287,24 @@ func (sm *SocketManager) ParseAndProcessRecord(serializer *telemetry.BinarySeria
 			sm.respondToVehicle(record, nil) // respond to the client message was accepted so they are not resending it over and over
 			return
 		case *telemetry.UnknownMessageType:
+			msgType := strconv.Itoa(int(typedError.GuessedType))
 			logInfo["msg_txid"] = typedError.Txid
-			logInfo["msg_type"] = string(typedError.GuessedType)
+			logInfo["msg_type"] = msgType
 			sm.logger.ErrorLog("unknown_message_type_error", err, logInfo)
-			metricsRegistry.unknownMessageTypeErrorCount.Inc(map[string]string{"msg_type": string(typedError.GuessedType)})
+			metricsRegistry.unknownMessageTypeErrorCount.Inc(map[string]string{"msg_type": msgType})
 			sm.respondToVehicle(record, nil) // respond to the client message was accepted so they are not resending it over and over
+			return
 		default:
 			sm.respondToVehicle(record, err)
 			return
 		}
 	}
 
+	labelType := metricRecordType(serializer, record.TxType)
+
 	// write the record out to kafka
-	sm.ReportMetricBytesPerRecords(record.TxType, record.Length())
-	sm.processRecord(record)
+	sm.ReportMetricBytesPerRecords(labelType, record.Length())
+	sm.processRecord(record, labelType)
 
 	// respond instantly to the client if we are not doing reliable ACKs
 	if !sm.reliableAck(record) {
@@ -285,9 +317,9 @@ func (sm *SocketManager) reliableAck(record *telemetry.Record) bool {
 	return ok
 }
 
-func (sm *SocketManager) processRecord(record *telemetry.Record) {
+func (sm *SocketManager) processRecord(record *telemetry.Record, recordType string) {
 	record.Dispatch()
-	metricsRegistry.dispatchCount.Inc(map[string]string{"record_type": record.TxType})
+	metricsRegistry.dispatchCount.Inc(map[string]string{"record_type": recordType})
 }
 
 // respondToVehicle sends an ack message to the client to acknowledge that the records have been transmitted
