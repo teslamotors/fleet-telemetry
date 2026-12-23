@@ -266,6 +266,10 @@ func transformLegacyAutomaticEmergencyBraking(message *protos.Payload, deviceCli
 // example: 1e-3 => 0.001
 func transformScientificNotation(message *protos.Payload) {
 	for _, datum := range message.Data {
+		// Vehicle names are labels even when they look like numbers.
+		if datum.GetKey() == protos.Field_VehicleName {
+			continue
+		}
 		if strVal := datum.GetValue().GetStringValue(); strVal != "" {
 			if scientificNotationFloatRegex.MatchString(strVal) {
 				if floatVal, err := strconv.ParseFloat(strVal, 32); err == nil {
