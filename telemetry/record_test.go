@@ -157,7 +157,7 @@ var _ = Describe("Socket handler test", func() {
 		func(in string, expected string) {
 			brakePedalPos := stringDatum(protos.Field_BrakePedalPos, in)
 
-			message := messages.StreamMessage{TXID: []byte("1234"), SenderID: []byte("vehicle_device.42"), MessageTopic: []byte("V"), Payload: generatePayload("cybertruck", "42", nil, brakePedalPos)}
+			message := messages.StreamMessage{TXID: []byte("1234"), SenderID: []byte("vehicle_device.42"), MessageTopic: []byte("V"), Payload: generatePayload("1.0E3", "42", nil, brakePedalPos)}
 			recordMsg, err := message.ToBytes()
 			Expect(err).NotTo(HaveOccurred())
 
@@ -177,6 +177,7 @@ var _ = Describe("Socket handler test", func() {
 
 			first := data.Data[0]
 			Expect(first.Key).To(Equal(protos.Field_VehicleName))
+			Expect(first.Value.GetStringValue()).To(Equal("1.0E3"))
 
 			second := data.Data[1]
 			Expect(second.Key).To(Equal(protos.Field_BrakePedalPos))
