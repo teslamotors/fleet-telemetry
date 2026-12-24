@@ -198,6 +198,27 @@ var _ = Describe("Test full application config", func() {
 
 	})
 
+	Context("configure records", func() {
+		It("returns an error when a records entry names an unknown dispatcher", func() {
+			log, _ := logrus.NoOpLogger()
+			config.Records = map[string][]telemetry.Dispatcher{"alerts": {"kafak"}}
+
+			var err error
+			_, producers, err = config.ConfigureProducers(airbrake.NewAirbrakeHandler(nil), log, true)
+			Expect(err).To(MatchError("unknown_dispatch_rule record: alerts, dispatchRule:kafak, valid dispatchRules:[logger kafka pubsub kinesis zmq mqtt redis]"))
+			Expect(producers).To(BeNil())
+		})
+
+		It("keeps accepting every known dispatcher", func() {
+			log, _ := logrus.NoOpLogger()
+			config.Records = map[string][]telemetry.Dispatcher{"V": {"logger"}}
+
+			_, producers, err := config.ConfigureProducers(airbrake.NewAirbrakeHandler(nil), log, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(producers["V"]).To(HaveLen(1))
+		})
+	})
+
 	Context("configure kinesis", func() {
 		It("returns an error if kinesis isn't included", func() {
 			log, _ := logrus.NoOpLogger()
