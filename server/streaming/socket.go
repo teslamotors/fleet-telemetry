@@ -47,6 +47,7 @@ type SocketManager struct {
 	requestInfo            map[string]interface{}
 	metricsCollector       metrics.MetricCollector
 	stopChan               chan struct{}
+	writerDone             chan struct{}
 	writeChan              chan SocketMessage
 	transmitDecodedRecords bool
 	vinsSignalTracking     map[string]struct{}
@@ -98,6 +99,7 @@ func NewSocketManager(ctx context.Context, requestIdentity *telemetry.RequestIde
 		requestInfo:            requestLogInfo,
 		writeChan:              make(chan SocketMessage, 1000),
 		stopChan:               make(chan struct{}),
+		writerDone:             make(chan struct{}),
 		requestIdentity:        requestIdentity,
 		transmitDecodedRecords: config.TransmitDecodedRecords,
 		vinsSignalTracking:     config.VinsToTrack(),
@@ -339,10 +341,26 @@ func (sm *SocketManager) respondToVehicle(record *telemetry.Record, err error) {
 	}
 
 	sm.logger.Log(logrus.DEBUG, "message_respond", logInfo)
-	sm.writeChan <- SocketMessage{sm.MsgType, record.Txid, response}
+	if !sm.sendToWriter(SocketMessage{sm.MsgType, record.Txid, response}) {
+		sm.logger.ErrorLog("socket_writer_closed", nil, logInfo)
+	}
+}
+
+// sendToWriter hands a message to the writer goroutine. It reports false when the
+// writer has already stopped, so a caller never blocks forever on a channel that
+// nobody reads: without this the buffer fills up and the reader goroutine hangs
+// until the process ends, holding the connection and its acks open.
+func (sm *SocketManager) sendToWriter(msg SocketMessage) bool {
+	select {
+	case sm.writeChan <- msg:
+		return true
+	case <-sm.writerDone:
+		return false
+	}
 }
 
 func (sm *SocketManager) writer() {
+	defer close(sm.writerDone)
 	defer func() {
 
 		sm.logger.Log(logrus.DEBUG, "writer_done", nil)
