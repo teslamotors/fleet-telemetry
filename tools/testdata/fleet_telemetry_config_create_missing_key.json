@@ -1,0 +1,9 @@
+{
+  "response": {
+    "updated_vehicles": 0,
+    "skipped_vehicles": {
+      "missing_key": ["VINDEMO0000000002"],
+      "unsupported_firmware": ["VINDEMO0000000003"]
+    }
+  }
+}
