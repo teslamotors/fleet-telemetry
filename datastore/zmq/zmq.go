@@ -3,8 +3,11 @@ package zmq
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
+	"time"
+	"sync/atomic"
 
 	"github.com/pebbe/zmq4"
 	logrus "github.com/teslamotors/fleet-telemetry/logger"
@@ -67,7 +70,17 @@ type Producer struct {
 	airbrakeHandler    *airbrake.Handler
 	ackChan            chan (*telemetry.Record)
 	reliableAckTxTypes map[string]interface{}
+
+	// peers counts subscribers currently connected to the PUB socket, tracked
+	// through the socket monitor. A PUB send to nobody succeeds silently, so
+	// without this a record could be acked as delivered when it reached no one.
+	peers       int32
+	monitor     *zmq4.Socket
+	monitorStop chan struct{}
+	monitorDone chan struct{}
 }
+
+var monitorSeq int64
 
 // Produce the record to the socket.
 func (p *Producer) Produce(rec *telemetry.Record) {
@@ -78,6 +91,13 @@ func (p *Producer) Produce(rec *telemetry.Record) {
 	if err != nil {
 		metricsRegistry.errorCount.Inc(map[string]string{"record_type": rec.TxType})
 		p.ReportError("zmq_dispatch_error", err, nil)
+		return
+	}
+	if _, reliable := p.reliableAckTxTypes[rec.TxType]; reliable && atomic.LoadInt32(&p.peers) <= 0 {
+		// Nobody is subscribed, so the send above reached nobody. Do not tell the
+		// vehicle the record was handled; it would never be sent again.
+		metricsRegistry.errorCount.Inc(map[string]string{"record_type": rec.TxType})
+		p.ReportError("zmq_no_subscriber", nil, logrus.LogInfo{"vin": rec.Vin, "tx_type": rec.TxType, "txid": rec.Txid})
 		return
 	}
 	p.ProcessReliableAck(rec)
@@ -93,6 +113,12 @@ func (p *Producer) ReportError(message string, err error, logInfo logrus.LogInfo
 
 // Close the underlying socket.
 func (p *Producer) Close() error {
+	if p.monitor != nil {
+		close(p.monitorStop)
+		<-p.monitorDone
+		_ = p.monitor.Close()
+		p.monitor = nil
+	}
 	if p.sock != nil {
 		if err := p.sock.Close(); err != nil {
 			return err
@@ -171,11 +197,7 @@ func NewProducer(ctx context.Context, config *Config, metrics metrics.MetricColl
 		}
 	}
 
-	if err = sock.Bind(config.Addr); err != nil {
-		return
-	}
-
-	return &Producer{
+	zmqProducer := &Producer{
 		namespace:          namespace,
 		ctx:                ctx,
 		sock:               sock,
@@ -183,7 +205,66 @@ func NewProducer(ctx context.Context, config *Config, metrics metrics.MetricColl
 		airbrakeHandler:    airbrakeHandler,
 		ackChan:            ackChan,
 		reliableAckTxTypes: reliableAckTxTypes,
-	}, nil
+	}
+	// The monitor has to be installed before Bind so that connections made
+	// immediately after startup are counted.
+	if err = zmqProducer.startPeerMonitor(); err != nil {
+		_ = sock.Close()
+		return nil, fmt.Errorf("startPeerMonitor: %w", err)
+	}
+	if err = sock.Bind(config.Addr); err != nil {
+		_ = zmqProducer.Close()
+		return nil, fmt.Errorf("bind %s: %w", config.Addr, err)
+	}
+	return zmqProducer, nil
+}
+
+// startPeerMonitor tracks how many subscribers are connected to the PUB socket.
+func (p *Producer) startPeerMonitor() error {
+	addr := fmt.Sprintf("inproc://zmq-peer-monitor-%d", atomic.AddInt64(&monitorSeq, 1))
+	// A bound socket reports incoming subscribers as EVENT_ACCEPTED; EVENT_CONNECTED
+	// is for outgoing connections.
+	if err := p.sock.Monitor(addr, zmq4.EVENT_ACCEPTED|zmq4.EVENT_CONNECTED|zmq4.EVENT_DISCONNECTED); err != nil {
+		return err
+	}
+	monitor, err := zmq4.NewSocket(zmq4.PAIR)
+	if err != nil {
+		return err
+	}
+	if err := monitor.Connect(addr); err != nil {
+		_ = monitor.Close()
+		return err
+	}
+	p.monitor = monitor
+	p.monitorStop = make(chan struct{})
+	p.monitorDone = make(chan struct{})
+	// A receive timeout lets the goroutine notice Close without relying on the
+	// socket close interrupting a blocking receive.
+	if err := monitor.SetRcvtimeo(100 * time.Millisecond); err != nil {
+		_ = monitor.Close()
+		return err
+	}
+	go func() {
+		defer close(p.monitorDone)
+		for {
+			event, _, _, err := monitor.RecvEvent(0)
+			if err != nil {
+				select {
+				case <-p.monitorStop:
+					return
+				default:
+					continue
+				}
+			}
+			switch event {
+			case zmq4.EVENT_ACCEPTED, zmq4.EVENT_CONNECTED:
+				atomic.AddInt32(&p.peers, 1)
+			case zmq4.EVENT_DISCONNECTED:
+				atomic.AddInt32(&p.peers, -1)
+			}
+		}
+	}()
+	return nil
 }
 
 // logSocketInBackground logs the socket activity in the background.
