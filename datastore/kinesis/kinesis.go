@@ -77,7 +77,7 @@ func NewProducer(maxRetries int, streams map[string]string, overrideHost string,
 	}, nil
 }
 
-// Produce asynchronously sends the record payload to kineses
+// Produce asynchronously sends the record payload to Kinesis
 func (p *Producer) Produce(entry *telemetry.Record) {
 	entry.ProduceTime = time.Now()
 	stream, ok := p.streams[entry.TxType]

@@ -292,7 +292,7 @@ func (c *Config) AirbrakeTLSConfig() (*tls.Config, error) {
 	return c.Airbrake.TLS.ClientTLSConfig()
 }
 
-// VinsToTrack to track incoming signals in promemetheus
+// VinsToTrack to track incoming signals in prometheus
 func (c *Config) VinsToTrack() map[string]struct{} {
 	output := make(map[string]struct{}, 0)
 	if len(c.VinsSignalTrackingEnabled) == 0 {
@@ -560,7 +560,7 @@ func (c *Config) CreateKinesisStreamMapping(recordNames []string) map[string]str
 	return streamMapping
 }
 
-// CreateAirbrakeNotifier intializes an airbrake notifier with standard configs
+// CreateAirbrakeNotifier initializes an airbrake notifier with standard configs
 func (c *Config) CreateAirbrakeNotifier(logger *logrus.Logger) (*githubairbrake.Notifier, *githubairbrake.NotifierOptions, error) {
 	if c.Airbrake == nil {
 		return nil, nil, nil
