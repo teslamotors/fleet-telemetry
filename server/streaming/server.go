@@ -3,6 +3,7 @@ package streaming
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -61,6 +62,9 @@ type Server struct {
 	ackChan chan (*telemetry.Record)
 
 	reliableAckSources map[string]telemetry.Dispatcher
+
+	// trustedProxy is set when the vehicle identity comes from a reverse proxy header
+	trustedProxy *trustedProxy
 }
 
 // InitServer initializes the main server
@@ -76,6 +80,12 @@ func InitServer(c *config.Config, airbrakeHandler *airbrake.Handler, producerRul
 		reliableAckSources: c.ReliableAckSources,
 	}
 	registerServerMetricsOnce(socketServer.metricsCollector)
+
+	proxy, err := newTrustedProxy(c, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	socketServer.trustedProxy = proxy
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", socketServer.ServeBinaryWs(c))
@@ -129,8 +139,11 @@ func (s *Server) ServeBinaryWs(config *config.Config) func(w http.ResponseWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		if ws := s.promoteToWebsocket(w, r); ws != nil {
 			ctx := context.WithValue(context.Background(), SocketContext, map[string]interface{}{"request": r})
-			requestIdentity, err := extractIdentityFromConnection(r)
+			requestIdentity, err := s.extractIdentityFromConnection(r)
 			if err != nil {
+				if errors.Is(err, ErrDirectClientCertWithTrustedProxy) {
+					s.airbrakeHandler.ReportError(r, err)
+				}
 				s.logger.ErrorLog("extract_sender_id_err", err, nil)
 				_ = ws.Close()
 				return
@@ -223,8 +236,14 @@ func (s *Server) promoteToWebsocket(w http.ResponseWriter, r *http.Request) *web
 	return ws
 }
 
-func extractIdentityFromConnection(r *http.Request) (*telemetry.RequestIdentity, error) {
-	cert, err := extractCertFromHeaders(r)
+func (s *Server) extractIdentityFromConnection(r *http.Request) (*telemetry.RequestIdentity, error) {
+	var cert *x509.Certificate
+	var err error
+	if s.trustedProxy != nil {
+		cert, err = s.trustedProxy.clientCert(r)
+	} else {
+		cert, err = extractCertFromHeaders(r)
+	}
 	if err != nil {
 		return nil, err
 	}
