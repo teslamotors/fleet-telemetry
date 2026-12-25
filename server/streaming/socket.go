@@ -25,7 +25,7 @@ type contextKeyType int
 // SocketContext is the name of variable holding socket data in the context
 const SocketContext contextKeyType = iota + 1
 
-// ReadWriteExitDeadline is the deadline to set when existing the reader/writer
+// ReadWriteExitDeadline is the deadline to set when exiting the reader/writer
 const ReadWriteExitDeadline = 50 * time.Millisecond
 
 // WriteLoopDeadline is the read/write deadline in the main loop

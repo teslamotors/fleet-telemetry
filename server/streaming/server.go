@@ -165,7 +165,7 @@ func (s *Server) dispatchConnectivityEvent(sm *SocketManager, serializer *teleme
 		return err
 	}
 
-	// creating streamMessage is hack to satisfy input reqirements for telemetry.NewRecord
+	// creating streamMessage is a hack to satisfy input requirements for telemetry.NewRecord
 	streamMessage := messages.StreamMessage{
 		TXID:         []byte(sm.UUID),
 		SenderID:     []byte(sm.requestIdentity.SenderID),
